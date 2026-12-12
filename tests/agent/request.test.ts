@@ -104,7 +104,7 @@ describe('request budget', () => {
     const a = state();
     const built = buildTurnRequest(a, { maxTokens: 500 });
     a.session.observe(a.budget.window - 100, a.session.messages.length, built.unpersistedTokens);
-    await maybeCompact(a, 'hard', built);
+    await maybeCompact(a, 'hard', { requestOnly: built.requestOnly, outputTokens: built.metadata.outputTokens });
     expect(a.session.compactions).toBe(1);
   });
 
@@ -114,6 +114,18 @@ describe('request budget', () => {
     a.written.add('helper.js');
     const b = state();
     restoreState(b, persisted(a));
+    expect([...b.written]).toEqual(['helper.js']);
+  });
+
+  test('an old session rebuilds written files from its ledger', async () => {
+    const { persisted, restoreState } = await import('../../src/agent/state');
+    const a = state();
+    a.deps.ledger.append('tool_call', { turn: 1, name: 'write', args: { path: 'helper.js' }, ok: true });
+    const st = { ...persisted(a) };
+    delete (st as { written?: unknown }).written;
+    const b = state();
+    b.deps.ledger.append('tool_call', { turn: 1, name: 'write', args: { path: 'helper.js' }, ok: true });
+    restoreState(b, st);
     expect([...b.written]).toEqual(['helper.js']);
   });
 

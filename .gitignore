@@ -11,3 +11,7 @@ launch/
 .env
 .env.*
 *.local.json
+/ccodedocs
+/FreeHand
+PROMPTS.md
+/ccode

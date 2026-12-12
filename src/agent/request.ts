@@ -76,6 +76,19 @@ export function fitRequestToWindow(req: ChatRequest, window: number): ChatReques
 
 export type TurnRequestOptions = Omit<ChatRequest, 'messages' | 'tools'>;
 
+export interface RequestSizes {
+  requestOnly: { tools: number; harness: number };
+  outputTokens: number;
+}
+
+/** The sizes compaction needs, without hashing the stable parts for a ledger entry. */
+export function estimateTurnRequest(a: State, opts: TurnRequestOptions): RequestSizes {
+  const context: Message = { role: 'user', content: turnFacts(a) };
+  const tools = schemasFor(a.deps);
+  const request: ChatRequest = { messages: [...a.session.messages, context], tools, ...opts };
+  return { requestOnly: { tools: toolsTokens(tools), harness: estimate(context) }, outputTokens: estimateOutputTokens(request) };
+}
+
 export interface BuiltTurnRequest {
   request: ChatRequest;
   /** Input tokens that are not in Session.messages: the current harness state and the tool schemas. */

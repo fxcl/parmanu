@@ -8,7 +8,7 @@ import { estimate, lastTurn, shrinkToolResults, type Session } from './session';
 import { COMPACT_REQUEST, taskMessage } from './prompt';
 import { schemasFor } from './schemas';
 import { FACTS_HEADING, harnessFacts } from './facts';
-import { estimateInputTokens, estimateTotalTokens, type BuiltTurnRequest } from './request';
+import { estimateInputTokens, estimateTotalTokens, type RequestSizes } from './request';
 import type { State } from './state';
 
 /** The marker the head message carries before its handover note; the next summary reads the previous note back by it. */
@@ -112,9 +112,9 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
   deps.ledger.append('compact', { reason, before, after: session.tokens(), requestBefore, requestAfter: inputOf(session.messages), turn: a.turn });
 }
 
-export async function maybeCompact(a: State, level: 'soft' | 'hard', built: BuiltTurnRequest): Promise<void> {
-  const t = a.session.tokens(built.requestOnly);
-  const total = t + built.metadata.outputTokens;
+export async function maybeCompact(a: State, level: 'soft' | 'hard', size: RequestSizes): Promise<void> {
+  const t = a.session.tokens(size.requestOnly);
+  const total = t + size.outputTokens;
   if (level === 'soft' && (t <= a.budget.soft || a.lastEditFailed)) return; // not mid-way through a failed edit
   if (level === 'hard' && t <= a.budget.hard && total <= a.budget.window) return;
   await compact(a, level);

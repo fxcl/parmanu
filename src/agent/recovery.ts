@@ -74,6 +74,7 @@ export async function loopPass(a: State): Promise<void> {
   const looper = a.looper!;
   const before = session.tokens();
   let note = '';
+  let sent = false;
   const request = fitRequestToWindow({
     messages: [...session.messages, { role: 'user', content: LOOP_REQUEST(looper.note) }],
     tools: schemasFor(deps),
@@ -82,6 +83,7 @@ export async function loopPass(a: State): Promise<void> {
     timeoutMs: Math.max(30_000, Math.min(120_000, a.deadline - Date.now())),
   }, a.budget.window);
   if (estimateTotalTokens(request) <= a.budget.window) {
+    sent = true;
     try {
       const r = await deps.llm.chat(request);
       note = r.toolCalls.length ? '' : r.content.trim();
@@ -128,7 +130,7 @@ export async function loopPass(a: State): Promise<void> {
   a.loops.mark = null;
   looper.begin(session.tokens());
   a.deep = true;
-  deps.ledger.append('loop_pass', { pass: looper.pass, turn: a.turn, tokensBefore: before, after: session.tokens(), requestEst: requestMetadata(request).totalTokens, restored, escalated: escalate, noteChars: looper.note.length });
+  deps.ledger.append('loop_pass', { pass: looper.pass, turn: a.turn, tokensBefore: before, after: session.tokens(), requestEst: requestMetadata(request).totalTokens, ...(sent ? {} : { skipped: 'window' }), restored, escalated: escalate, noteChars: looper.note.length });
 }
 
 /**

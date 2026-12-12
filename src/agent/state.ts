@@ -274,6 +274,20 @@ export function newState(deps: AgentDeps, session: Session, task: string, base: 
   };
 }
 
+/** Old sessions have no written set; their ledger still names the file tools that succeeded. */
+function writtenFromLedger(ledger: Ledger): Set<string> {
+  const out = new Set<string>();
+  for (const r of ledger.all()) {
+    if (r.t !== 'tool_call' || r.ok === false || (r.name !== 'write' && r.name !== 'edit' && r.name !== 'notebook_edit')) continue;
+    const args = r.args;
+    if (!args || typeof args !== 'object') continue;
+    const a = args as Record<string, unknown>;
+    const path = typeof a.path === 'string' ? a.path : typeof a._truncated === 'string' ? a._truncated.match(/"path"\s*:\s*"([^"]+)"/)?.[1] : undefined;
+    if (path) out.add(path.replaceAll('\\', '/'));
+  }
+  return out;
+}
+
 export type Persisted = Partial<ReturnType<typeof persisted>>;
 
 /** Puts back what a session's last state record saved. */
@@ -291,7 +305,9 @@ export function restoreState(a: State, st: Persisted): void {
   a.fixTurn = st.fixTurn ?? null;
   a.sent = st.sent ?? [];
   const written = (st as { written?: unknown }).written;
-  a.written = new Set(Array.isArray(written) ? written.filter((p): p is string => typeof p === 'string') : []);
+  a.written = Array.isArray(written)
+    ? new Set(written.filter((p): p is string => typeof p === 'string'))
+    : writtenFromLedger(a.deps.ledger);
   a.packet = st.packet ?? taskMessage(a.task, repoOverview(a.deps.root, 1500), a.deps.window) + projectCheckNote(a.deps);
   if (a.looper) {
     a.looper.pass = st.loopPass ?? 1;

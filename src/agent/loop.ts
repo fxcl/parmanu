@@ -23,7 +23,7 @@ import { compact, maybeCompact } from './compaction';
 import { adoptBest, designPass, loopPass, restartPass, thrashNote } from './recovery';
 import { closer, editedTracked, markGreen, NO_SOURCE_CHANGE, projectBlocksEnd, projectRun, runCheck, runTool, SHOWS_FAILURE, shown, sourceChanged, tail } from './checks';
 import { diffNow } from './facts';
-import { buildTurnRequest, type TurnRequestOptions } from './request';
+import { buildTurnRequest, estimateTurnRequest, type TurnRequestOptions } from './request';
 import { CHAT_SAY_IT, STUCK_NOTE, systemFor } from './prompts';
 import { newState, persisted, projectCheckNote, restoreState, type AgentDeps, type Persisted, type State } from './state';
 
@@ -308,7 +308,7 @@ async function loop(a: State): Promise<RunResult> {
     const raced = await takeRace(a);
     if (raced) return raced;
     if (Date.now() > a.deadline) return end(a, 'Stopped: out of time.', 'limit');
-    await maybeCompact(a, 'hard', buildTurnRequest(a, requestOptions()));
+    await maybeCompact(a, 'hard', estimateTurnRequest(a, requestOptions()));
     a.turn++;
     const countBefore = session.messages.length;
     const t0 = Date.now();
@@ -548,7 +548,7 @@ async function loop(a: State): Promise<RunResult> {
     // Chat: what the user typed during this step goes in before the next model call.
     for (const text of deps.steer?.() ?? []) session.push({ role: 'user', content: text });
     session.setState(persisted(a));
-    await maybeCompact(a, 'soft', buildTurnRequest(a, requestOptions()));
+    await maybeCompact(a, 'soft', estimateTurnRequest(a, requestOptions()));
   }
   return end(a, `Stopped: used all ${maxTurns} turns.`, 'limit');
 }
