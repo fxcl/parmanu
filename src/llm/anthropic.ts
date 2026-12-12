@@ -1,6 +1,7 @@
 import { ContextOverflowError, InfraError } from './client';
 import { isContextOverflow } from './errors';
 import type { Delta } from './stream';
+import { bodyText } from './transport';
 import type { ChatRequest, ChatResult, LLM, Message, ToolCall } from './types';
 
 export interface AnthropicOptions {
@@ -136,7 +137,7 @@ export class AnthropicClient implements LLM {
         if (res.ok) return body.stream ? await this.readStream(res) : await res.json();
         lastErr = `HTTP ${res.status}`;
         // The body is read only to tell the failures apart; it is never quoted: error messages reach the model.
-        const detail = res.status === 413 ? '' : await res.text().catch(() => '');
+        const detail = res.status === 413 ? '' : await bodyText(res);
         if (res.status === 413 || isContextOverflow(detail, res.status)) {
           // Resending cannot make the prompt fit, so this is not retried whatever the status.
           throw new ContextOverflowError(`LLM request rejected: the context no longer fits the model's window (HTTP ${res.status})`);
@@ -150,7 +151,8 @@ export class AnthropicClient implements LLM {
       } catch (e) {
         if (e instanceof InfraError) throw e;
         lastErr = (e as Error).name || 'network error';
-      }    }
+      }
+    }
     throw new InfraError(`LLM request failed after ${retries + 1} attempts: ${lastErr}`);
   }
 

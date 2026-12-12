@@ -1,0 +1,66 @@
+# CONTEXT
+
+Domain terms and module seams of parmanu, for anyone (human or agent) changing the loop, the sessions or the TUI.
+User-facing documentation lives in `docs/`; this file is about what the code calls things.
+
+## Domain glossary
+
+- **Run**: one agent execution (`runAgent`, `resumeAgent` or `continueAgent`), from a task or a message to a finished
+  or stopped result, verified or not. In a chat every message the user sends starts one. Saved under
+  `.anu/runs/<run-id>/`.
+- **Loop turn**: one round of the loop — a model reply plus the tool calls it made. `a.turn` counts them.
+- **Message turn**: in the chat and session code, the run one user message starts. "Turn mark", `markTurn`/`closeTurn`,
+  `OpenTurn` and the `turn` argument of the restore functions all mean this one, counted from 0 (the interface says
+  message `turn + 1`).
+- **Session**: the conversation file of a run (`session.jsonl`). Append-only records; the live view is rebuilt on load.
+- **Session record**: one JSONL line. `meta`/`start` seed the file, `msg` appends a message, `rebase` is a compaction
+  or fresh start (kept head + where it took over, v2), `truncate` cuts the tail (a repeated reply, a dangling reply on
+  resume), `usage` stores the server's token count, `state` persists loop counters. `base` is v1 and only ever loaded.
+  Every message is written once; a compaction adds a small record instead of the whole array, so the file does not
+  grow again with every compaction.
+- **Turn mark**: a line in `turns.jsonl` for each message the user sends: its line count in the session file, its text,
+  and the checkpoint taken before it. `end` names the checkpoint taken when its turn ended.
+- **Checkpoint**: the changed files' content at a moment (`checkpoints/<timestamp>-<n>.json`, `n` being the message
+  turn), byte for byte, taken against a git base commit. **Green**: the last one whose check passed. **End checkpoint**:
+  after a message's turn (`.end.json`); it lets undo tell the
+  message's own changes from later ones. **Refused**: a restore that wrote nothing because the tree is in the way;
+  recorded in the ledger and told to the model.
+- **Rewind/undo**: `/rewind` (and `/tree`) put files back. Three-way undo takes a message's own changes out and keeps
+  later ones; adjacent changes count as conflicts and the file is left alone unless forced.
+- **Compaction**: the conversation summarized into a handover note; the note travels in the head message under
+  `# Handover note from earlier in this run`, and the next compaction carries the previous note forward. A recovery
+  pass starts a fresh head without a note, so the notes end there.
+- **Recovery policies** (small-model guards, parmanu-specific): **thrash** (whole-file rewrites that stop getting
+  closer — the closest version comes back, rewrites pause), **looped episodes** (short passes with a loop note),
+  **restart-smart** (a fresh start, the stalled attempt kept aside), **design switch** (a fresh-context call names a
+  stuck design and new ones), **race** (from-scratch samples on spare server slots).
+- **Branch/fork/clone**: going back to an earlier message copies the run (`copyRun`) up to that turn's line; the
+  session file prefix replays exactly the view there.
+
+## Module seams
+
+- `src/llm/` — providers. `transport.ts` holds what a failed request may put in an error message: a URL without its
+  secrets, a network failure in words, and a failed response's body, read to classify the failure and never quoted.
+  `errors.ts` classifies overflow. Both clients (`client.ts`, `anthropic.ts`) follow the same contract;
+  `tests/llm/provider-contract.test.ts` runs one suite against both.
+- `src/agent/` — the loop and its policies; `agent.ts` is the public surface the rest of the code imports. `loop.ts`
+  is the state machine (`looper.ts` is another thing: the looped-episode policy); `state.ts` the run state;
+  `schemas.ts` the tool surface; `prompts.ts` the system message and the harness's fixed words for a run, built on the
+  prompt texts of `prompt.ts`; `checks.ts` the check and the tool calls of a turn; `compaction.ts` the
+  summarize-and-rebase; `recovery.ts` the policies above; `facts.ts` what the harness observes; `session.ts` the
+  record format and replay.
+- `src/runtime/` — the chat. `chat.ts` orchestrates; `restore-ops.ts` undoes a message's file changes; `run-store.ts`
+  writes turn marks and checkpoints.
+- `src/sessions/` — run directories, turn marks, copies (forks), restores across a message boundary.
+- `src/tui/` — the terminal interface; `width.ts`/`clean.ts` are the boundary where outside text is made safe and
+  measured.
+
+## Decisions worth keeping in mind
+
+- The session record format v2 (2026-12) replaced whole-array `base` writes with `rebase`/`truncate` deltas so the
+  file keeps every message and stays small. v1 files load as before (a dangling reply found on load is cut, as in any
+  file); nothing writes `base` any more.
+- Agent names allow underscores because agent files are shared with Claude Code; skill names keep the skills
+  specification's stricter rule because a skill's name is its directory's.
+- Hooks under Claude Code events that parmanu does not fire are skipped quietly and named by `/hooks`; a name that is
+  no event at all warns (it is probably a typo).

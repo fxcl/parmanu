@@ -1,0 +1,107 @@
+/** Compaction: the conversation is summarized into a handover note and rebased onto it. */
+
+import { repoOverview } from '../brief/workingset';
+import { ContextOverflowError, InfraError } from '../llm/client';
+import type { Message } from '../llm/types';
+import { estimate, lastTurn, shrinkToolResults, type Session } from './session';
+import { COMPACT_REQUEST, taskMessage } from './prompt';
+import { schemasFor } from './schemas';
+import { FACTS_HEADING, harnessFacts } from './facts';
+import type { State } from './state';
+
+/** The marker the head message carries before its handover note; the next summary reads the previous note back by it. */
+const HANDOVER_MARK = '# Handover note from earlier in this run\n';
+
+/** The head's note when none could be written. It says so itself, so it is never carried forward as a note. */
+const NO_NOTE = '(No handover note was written; rely on the facts below and re-read the files you need.)';
+
+/** How much of the previous note travels with the next request: a note is a nicety, the window is not. */
+const PREVIOUS_MAX = 4000;
+
+/** The most the handover note may be long. */
+const NOTE_TOKENS = 3000;
+
+/** What the request keeps free for itself and for the answer: the old tool results are cut down until it does. */
+const RESERVE = 4000;
+
+/**
+ * The previous handover note of this run: the one in the head, the conversation's second message after a compaction.
+ * The last marker in the head is the one, since the task quoted in front of it may use the same words. A recovery
+ * pass writes its own head without a marker, and the notes end there on purpose: that pass starts fresh.
+ */
+function previousNote(session: Session): string | undefined {
+  const head = session.messages[1];
+  if (head?.role !== 'user') return undefined;
+  const at = head.content.lastIndexOf(HANDOVER_MARK);
+  if (at < 0) return undefined;
+  const rest = head.content.slice(at + HANDOVER_MARK.length);
+  const end = rest.indexOf(`\n\n${FACTS_HEADING}`);
+  const note = end > 0 ? rest.slice(0, end).trim() : '';
+  return note && note !== NO_NOTE ? note : undefined;
+}
+
+export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'manual' | 'overflow', focus?: string): Promise<void> {
+  const { session, budget, deps } = a;
+  await deps.beforeCompact?.(reason === 'manual' ? 'manual' : 'auto', focus);
+  const before = session.tokens();
+  const previous = previousNote(session);
+  let ask = COMPACT_REQUEST;
+  if (focus) ask += `\n\nThe user asks the note to focus on: ${focus}`;
+  // The previous note is still in the conversation's head; it is said again at the end so that the request for the
+  // note points at it. The head itself stays as it is, so the cached prefix stays valid and only the request is new.
+  let carry = '';
+  if (previous) {
+    // A note too long to carry whole is cut in the middle, so its next steps, which come last, stay.
+    const kept = previous.length <= PREVIOUS_MAX ? previous : `${previous.slice(0, Math.floor(PREVIOUS_MAX * 0.6))}\n[... the middle of the earlier note was cut here]\n${previous.slice(-Math.floor(PREVIOUS_MAX * 0.4))}`;
+    carry = `\n\nThe previous handover note of this run follows. Carry forward what still matters; drop what is done:\n\n${kept}`;
+  }
+  // The compaction request itself has to fit, the previous note it carries included: the old tool results are cut
+  // down until conversation, request and reply fit the window. What is kept free is never less than the reserve.
+  const est = (ms: Message[]) => ms.reduce((n, m) => n + estimate(m), 0);
+  const request = (text: string) => estimate({ role: 'user', content: text }) + NOTE_TOKENS;
+  const room = Math.max(RESERVE, request(ask + carry));
+  let msgs = session.messages;
+  let maxChars = 8000;
+  while (est(msgs) + room > budget.window && maxChars >= 400) {
+    msgs = shrinkToolResults(msgs, maxChars, 1);
+    maxChars = Math.floor(maxChars / 2);
+  }
+  // The previous note is left out only when that is what makes the request fit: the summary is then written from
+  // the conversation alone. A conversation that cannot be cut down far enough either way goes out as it is, as it
+  // always did, and takes the note along.
+  if (carry && est(msgs) + room > budget.window && est(msgs) + Math.max(RESERVE, request(ask)) <= budget.window) carry = '';
+  let note = '';
+  try {
+    // Same tools as the run, so the cached prompt prefix stays valid and only the request is new.
+    const r = await deps.llm.chat({ messages: [...msgs, { role: 'user', content: ask + carry }], tools: schemasFor(deps), maxTokens: NOTE_TOKENS, think: false });
+    note = r.content.trim();
+  } catch (e) {
+    // The note is a nicety; the conversation is what has to shrink. When the server's window is smaller than the
+    // estimate, even the request for the note does not fit: the conversation is cut down without it.
+    if (e instanceof InfraError && !(e instanceof ContextOverflowError)) throw e;
+  }
+  // Nothing new was written: the previous note still says more about the work than nothing would.
+  if (!note) {
+    note = previous
+      ? `This note is from the compaction before this one. The work done since was not summarized, so check what it says before you follow its next steps.\n\n${previous}`
+      : NO_NOTE;
+  }
+  const keep = lastTurn(session.messages);
+  const keepTokens = est(keep);
+  const head: Message[] = [
+    session.messages[0],
+    {
+      role: 'user',
+      content: `${taskMessage(a.task, repoOverview(deps.root, 800), budget.window)}\n\n${HANDOVER_MARK}${note}\n\n${harnessFacts(a)}\n\nContinue the work from here.`,
+    },
+  ];
+  session.rebase(head, keepTokens < budget.window * 0.15 ? keep : [], `compact-${reason}`, before);
+  deps.ledger.append('compact', { reason, before, after: session.tokens(), turn: a.turn });
+}
+
+export async function maybeCompact(a: State, level: 'soft' | 'hard'): Promise<void> {
+  const t = a.session.tokens();
+  if (level === 'soft' && (t <= a.budget.soft || a.lastEditFailed)) return; // not mid-way through a failed edit
+  if (level === 'hard' && t <= a.budget.hard) return;
+  await compact(a, level);
+}

@@ -1,6 +1,7 @@
 import { isContextOverflow } from './errors';
 import type { Profile } from './profiles';
 import { type Delta, readStream, StreamError } from './stream';
+import { bodyText, networkFailure, shownUrl } from './transport';
 import { parseToolCallsFromText } from './toolparse';
 import type { ChatRequest, ChatResult, LLM, Message, ToolCall, ToolSchema } from './types';
 
@@ -8,35 +9,6 @@ export class InfraError extends Error {}
 
 /** The server says the prompt no longer fits the model's context window, so sending the same prompt again cannot help. */
 export class ContextOverflowError extends InfraError {}
-
-const LOOPBACK = /^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[?::1\]?|0\.0\.0\.0)([/:]|$)/i;
-
-/** The base URL as it may appear in an error message: without the user info or query, where a key can hide. */
-function shownUrl(baseUrl: string): string {
-  return baseUrl.replace(/\/\/[^/]*@/, '//').replace(/[?#].*$/, '');
-}
-
-/**
- * A network failure in words. Bun reports a refused connection as a plain Error, so the name alone tells the reader
- * nothing; on this machine a refusal means that no model server was started at that address.
- */
-function networkFailure(e: { name?: string; code?: unknown }, baseUrl: string): string {
-  // A DOMException's code is a legacy number (23 for a timeout), so only a string code is worth showing.
-  const code = typeof e.code === 'string' ? e.code : undefined;
-  if (code === 'ConnectionRefused' && LOOPBACK.test(baseUrl)) {
-    return `nothing is listening at ${shownUrl(baseUrl)} (the connection was refused); start the model server there or check --base-url`;
-  }
-  return code ?? e.name ?? 'network error';
-}
-
-/** The start of a failed response's body. It is read to classify the failure and never quoted: error messages reach the model. */
-async function bodyStart(res: Response): Promise<string> {
-  try {
-    return (await res.text()).slice(0, 4096);
-  } catch {
-    return '';
-  }
-}
 
 export interface ClientOptions {
   baseUrl: string;
@@ -194,7 +166,7 @@ export class OpenAIClient implements LLM {
         });
         if (res.ok) return this.onDelta ? await readStream(res, this.onDelta) : await res.json();
         // The body is read only to tell the failures apart; an unreadable one still reports the status.
-        const detail = res.status === 413 ? '' : await bodyStart(res);
+        const detail = res.status === 413 ? '' : (await bodyText(res)).slice(0, 4096);
         if (res.status === 413 || isContextOverflow(detail, res.status)) {
           // Resending cannot make the prompt fit, so this is not retried whatever the status.
           throw new ContextOverflowError(`LLM request rejected: the context no longer fits the model's window (HTTP ${res.status})`);

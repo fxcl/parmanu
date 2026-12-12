@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { type AgentDeps, compactNow, contextParts, continueAgent, runAgent } from '../agent/agent';
-import { checkpointProblem, type Checkpoint, damagedCheckpoint, fileStates, filesProblem, restoreCheckpoint, takeCheckpoint, writeFiles } from '../agent/checkpoint';
 import { Session, type SessionRecord } from '../agent/session';
 import { estTokens } from '../capsule/trim';
 import { loadRules } from '../context/files';
@@ -18,9 +17,10 @@ import { makeClient, profileForModel } from '../models/make';
 import { keyFor, loadRegistry, type ModelDef, type Registry, resolveModel } from '../models/registry';
 import { type Level, LevelLLM, thinkingFor } from '../models/thinking';
 import type { ImagePart, LLM, ToolCall } from '../llm/types';
-import { git } from '../git/git';
-import { addTurn, copyRun, lineCount, readInfo, readTurns, type RunInfo, type TurnMark, setTurnEnd, writeInfo } from '../sessions/turns';
-import { planExact, planUndo, pathsOf, type RestoreResult, wholeChanges } from '../sessions/restore';
+import { copyRun, readInfo, readTurns, type RunInfo, type TurnMark, writeInfo } from '../sessions/turns';
+import { closeTurn, markTurn, type OpenTurn } from './run-store';
+import type { RestoreResult } from '../sessions/restore';
+import { restoreFiles, restorePreview, type RestoreHost, type RestorePreview } from './restore-ops';
 import { killAll } from '../tools/procs';
 import { buildAgentDeps, type Env } from './deps';
 import { type Resources, systemFor, toolsFor } from '../resources/load';
@@ -58,30 +58,7 @@ export interface AgentRun {
   ms?: number;
 }
 
-/** What undoing a message's file changes would do now; nothing is written. */
-export interface RestorePreview extends RestoreResult {
-  /** The message's turn ended without a checkpoint of the files (an earlier version, or a turn cut off): the tree goes back whole. */
-  whole: boolean;
-  /** Why nothing can be written as the tree is now. */
-  refused?: string;
-}
-
-/** What the next message is told once files were put back: the conversation still shows the changes as made. */
-function restoredNote(n: number, text: string, r: RestoreResult, how: string): string {
-  const asked = text.split('\n')[0]!.slice(0, 80);
-  return [
-    `Note from the harness: at the user's request, the files were put back to how they were before message ${n} ("${asked}"). ${how}`,
-    r.changes.length ? ` Changed on disk: ${r.changes.map((c) => c.path).join(', ')}.` : ' No file needed changing.',
-    r.conflicts.length ? ` Left unchanged, because they were changed again since: ${r.conflicts.join(', ')}.` : '',
-    ' The conversation above still shows those changes as made: read a file before you edit it.',
-  ].join('');
-}
-
-/** A checkpoint file's name in the run directory. */
-const CHECKPOINT_NAME = /^[\w.-]+$/;
-
-/** The paths of a checkpoint as the plan sees them: every one of them is written. */
-const pathsToFiles = (paths: string[]): Record<string, string> => Object.fromEntries(paths.map((p) => [p, '']));
+export type { RestorePreview } from './restore-ops';
 
 interface RunEntry {
   run: AgentRun;
@@ -200,7 +177,7 @@ export class ChatRuntime {
   /** A branch summary waiting to go in front of the next message (navigate with a summary). */
   private pendingNote: string | null = null;
   /** The message whose turn is running, with the checkpoint taken before it: its end checkpoint is attached to it. */
-  private openTurn: { turn: number; base: string; cp: string } | null = null;
+  private openTurn: OpenTurn | null = null;
   private level: Level;
   /** ANU_OUTPUT_STYLE or /output-style: added to the system prompt of the next session. */
   private style: OutputStyle | undefined;
@@ -955,41 +932,13 @@ export class ChatRuntime {
 
   /** Leaves a turn mark (and a file checkpoint in a git repo) for the message about to be sent. */
   private mark(text: string): void {
-    const dir = this.runDir();
-    const n = readTurns(dir).length;
-    const head = git(this.o.root, ['rev-parse', 'HEAD']);
-    const base = head.code === 0 && head.out.trim() ? head.out.trim() : null;
-    const cp = base ? this.saveCheckpoint(base, `${Date.now()}-${n}.json`) : null;
-    this.openTurn = base && cp ? { turn: n, base, cp } : null;
-    addTurn(dir, { line: lineCount(this.sessionPath(this.runId)), text, at: Date.now(), ...(cp ? { cp } : {}) });
-  }
-
-  /** The changed files as they are now, saved under the run for /rewind; null when they cannot be read. */
-  private saveCheckpoint(base: string, name: string): string | null {
-    try {
-      const c: Checkpoint & { base: string } = { ...takeCheckpoint(this.o.root, base), base };
-      mkdirSync(join(this.runDir(), 'checkpoints'), { recursive: true });
-      writeFileSync(join(this.runDir(), 'checkpoints', name), JSON.stringify(c));
-      return name;
-    } catch {
-      return null;
-    }
+    this.openTurn = markTurn(this.o.root, this.runDir(), this.sessionPath(this.runId), text);
   }
 
   /** The files as the turn left them, so that undoing the message can tell its changes from the ones made since. */
   private closeTurn(): void {
-    const open = this.openTurn;
+    closeTurn(this.o.root, this.runDir(), this.openTurn);
     this.openTurn = null;
-    // Nothing here may keep the turn from being closed over, whatever is wrong with the run directory: without an end
-    // checkpoint the message is undone whole.
-    try {
-      // The run or its marks may have changed under the turn: then there is no message to attach it to.
-      if (!open || readTurns(this.runDir())[open.turn]?.cp !== open.cp) return;
-      const end = this.saveCheckpoint(open.base, open.cp.replace(/\.json$/, '.end.json'));
-      if (end) setTurnEnd(this.runDir(), open.turn, end);
-    } catch {
-      /* undone whole, then */
-    }
   }
 
   private switchTo(runId: string): void {
@@ -1041,117 +990,23 @@ export class ChatRuntime {
     return text;
   }
 
-  /** The checkpoints around message `turn`: before it, and after its turn when it left one (else whole). */
-  private checkpoints(turn: number): { start: Checkpoint & { base: string }; end?: Checkpoint; whole: boolean } {
-    const t = readTurns(this.runDir())[turn];
-    if (!t) throw new Error(`no message ${turn + 1} in this session`);
-    if (!t.cp) throw new Error('no file checkpoint for that message (not a git repo, or written before 0.2.0)');
-    // The run directory is the project's to write: a checkpoint is read as data and checked before any of it is used.
-    const read = (name: string): Checkpoint & { base: string } => {
-      let c: unknown = {};
-      try {
-        if (CHECKPOINT_NAME.test(name)) c = JSON.parse(readFileSync(join(this.runDir(), 'checkpoints', name), 'utf8'));
-      } catch {
-        /* unreadable: damaged */
-      }
-      const cp = c as Partial<Checkpoint & { base: string }>;
-      if (!cp || typeof cp !== 'object' || typeof cp.base !== 'string' || damagedCheckpoint(cp as Checkpoint)) throw new Error('the file checkpoint is damaged');
-      return cp as Checkpoint & { base: string };
-    };
-    const start = read(t.cp);
-    return t.end ? { start, end: read(t.end), whole: false } : { start, whole: true };
-  }
-
-  /** What undoing message `turn`'s file changes would do now; nothing is written. */
+  /** What undoing message `turn`'s file changes would do now; nothing is written (restore-ops.ts). */
   restorePreview(turn: number): RestorePreview {
-    this.idle('preview a restore');
-    let checkpoints: { start: Checkpoint & { base: string }; end?: Checkpoint; whole: boolean };
-    try {
-      checkpoints = this.checkpoints(turn);
-    } catch (e) {
-      // A checkpoint that cannot be read is named, not reported as a missing one.
-      return { whole: false, changes: [], conflicts: [], refused: (e as Error).message };
-    }
-    const { start, end, whole } = checkpoints;
-    if (whole) {
-      const refused = checkpointProblem(this.o.root, start.base, start);
-      try {
-        return { whole, conflicts: [], changes: refused ? [] : wholeChanges(this.o.root, start.base, start), ...(refused ? { refused } : {}) };
-      } catch (e) {
-        return { whole, conflicts: [], changes: [], refused: refused ?? (e as Error).message };
-      }
-    }
-    // The same rule the restore itself uses: a path that cannot be written is named before anything is read.
-    const refused = filesProblem(this.o.root, pathsToFiles(pathsOf(start, end!)));
-    if (refused) return { whole, changes: [], conflicts: [], refused };
-    try {
-      const plan = planUndo(this.o.root, start.base, start, end!);
-      return { whole, changes: plan.changes, conflicts: plan.conflicts };
-    } catch (e) {
-      return { whole, changes: [], conflicts: [], refused: (e as Error).message };
-    }
+    return restorePreview(this.restoreHost(), turn);
   }
 
   /**
    * Undoes message `turn`'s file changes; the conversation stays as it is. Files changed again since keep those
    * changes, except where they overlap the message's own (conflicts: left as they are; force puts those back exactly
    * as they were, after saving what is there). The next message tells the model. Throws, nothing written, when a
-   * path is in the way.
+   * path is in the way (restore-ops.ts).
    */
   restoreFiles(turn: number, opts: { force?: boolean } = {}): RestoreResult {
-    this.idle('restore files');
-    const { start, end, whole } = this.checkpoints(turn);
-    const asked = readTurns(this.runDir())[turn]!.text;
-    const n = turn + 1;
-    if (whole) {
-      const changes = wholeChanges(this.o.root, start.base, start);
-      const refused = restoreCheckpoint(this.o.root, start.base, start);
-      if (refused) throw new Error(`Nothing was restored: ${refused}`);
-      const result = { changes, conflicts: [] };
-      if (changes.length) this.remember(restoredNote(n, asked, result, 'The tree is exactly as it was then: files made since are gone.'));
-      return result;
-    }
-    // A plan that cannot be made is a restore that writes nothing.
-    const { plan, done } = this.undoPlan(() => {
-      // The paths are checked before any of them is read: a checkpoint in the run directory is data, and its paths
-      // may name a file outside the project.
-      const paths = pathsOf(start, end!);
-      const unreadable = filesProblem(this.o.root, pathsToFiles(paths));
-      if (unreadable) throw new Error(unreadable);
-      const plan = planUndo(this.o.root, start.base, start, end!);
-      const done = opts.force ? planExact(this.o.root, start.base, start, plan.conflicts) : plan;
-      const refused = filesProblem(this.o.root, done.writes);
-      if (refused) throw new Error(refused);
-      return { plan, done };
-    });
-    // What is replaced by force is kept: it is a version the user may want back.
-    let saved = '';
-    if (opts.force && plan.conflicts.length) {
-      const name = `${readTurns(this.runDir())[turn]!.cp!.replace(/\.json$/, '')}.overwritten-${Date.now()}.json`;
-      const { files, binary } = fileStates(this.o.root, plan.conflicts);
-      mkdirSync(join(this.runDir(), 'checkpoints'), { recursive: true });
-      writeFileSync(join(this.runDir(), 'checkpoints', name), JSON.stringify({ files, ...(binary ? { binary } : {}), base: start.base }));
-      saved = ` What they had instead is saved as ${name} under checkpoints/ in the run directory.`;
-    }
-    const refused = writeFiles(this.o.root, done.writes);
-    if (refused) throw new Error(`Nothing was restored: ${refused}`);
-    const result = { changes: done.changes, conflicts: opts.force ? [] : plan.conflicts };
-    if (result.changes.length) {
-      const how = opts.force
-        ? `Those files are exactly as they were then.${saved}`
-        : `Later changes in them were kept: only the lines that message's turn put in or took out went back.`;
-      this.remember(restoredNote(n, asked, result, how));
-    }
-    return result;
+    return restoreFiles(this.restoreHost(), turn, opts);
   }
 
-  /** Runs what makes an undo plan; a plan that cannot be made is a restore that writes nothing. */
-  private undoPlan<T>(make: () => T): T {
-    try {
-      return make();
-    } catch (e) {
-      throw new Error(`Nothing was restored: ${(e as Error).message}`);
-    }
+  private restoreHost(): RestoreHost {
+    return { root: this.o.root, runDir: () => this.runDir(), idle: (w) => this.idle(w), remember: (t) => this.remember(t) };
   }
 
   /** A short summary of what happened from message `turn` on, made by the session's model; focus says what to keep. */

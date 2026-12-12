@@ -48,6 +48,9 @@ long (its window is smaller than parmanu measured, or one step outgrew it), the 
 whatever the estimates say and the same turn is sent again. If it still does not fit, the run ends with an
 `infra_error` that says so: give the server a larger context or set `ANU_CTX` to the size it really serves.
 
+Each handover note is written with the previous one in front of the model, so what was learned earlier in the run
+carries forward from note to note.
+
 ## Output styles
 
 `/output-style` changes how the model answers. Built in:

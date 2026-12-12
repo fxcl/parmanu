@@ -124,6 +124,9 @@ export function damagedCheckpoint(cp: Checkpoint): boolean {
   );
 }
 
+/** A restore's write plan: each path's content, or null to remove the file. */
+export type Writes = Record<string, string | Buffer | null>;
+
 function put(root: string, f: string, content: string | Buffer): void {
   const abs = join(root, f);
   mkdirSync(dirname(abs), { recursive: true });
@@ -131,7 +134,7 @@ function put(root: string, f: string, content: string | Buffer): void {
 }
 
 /** Why writeFiles would write nothing, checked before anything is. */
-export function filesProblem(root: string, files: Record<string, string | Buffer | null>): string | null {
+export function filesProblem(root: string, files: Writes): string | null {
   const entries = Object.entries(files);
   return writeProblem(
     root,
@@ -144,7 +147,7 @@ export function filesProblem(root: string, files: Record<string, string | Buffer
  * Writes every file in the plan (null removes it), all of their paths checked before the first one is written.
  * Returns why nothing was written, when one of them cannot be written as the tree is now.
  */
-export function writeFiles(root: string, files: Record<string, string | Buffer | null>): string | null {
+export function writeFiles(root: string, files: Writes): string | null {
   const problem = filesProblem(root, files);
   if (problem) return problem;
   for (const [f, content] of Object.entries(files)) {

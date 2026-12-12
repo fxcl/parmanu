@@ -5,7 +5,8 @@ import { join } from 'node:path';
  * Chat branches are files. Each chat message leaves a turn mark in its run directory: how many lines the session file
  * had when the message was sent, the message text, and the name of the file checkpoint taken then. Forking at a turn
  * copies that many session lines verbatim, so Session.load replays exactly the state the message was sent from
- * (compactions and harness state included). The agent's session format never changes; v1 files are all there is.
+ * (compactions and harness state included). That holds for v1 files and for v2 ones: every record builds on the
+ * ones before it, so a prefix replays the view as it was then.
  */
 export interface TurnMark {
   /** Lines in session.jsonl before this message (0 for the first message of a run). */

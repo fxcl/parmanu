@@ -787,6 +787,19 @@ export function mul(a, b) {
     expect(res).toMatchObject({ status: 'done', verified: true });
     expect(m.sawText('No handover note was written')).toBe(true);
   });
+
+  test('the next compaction request carries the previous handover note', async () => {
+    const big = Array.from({ length: 400 }, (_, i) => `line ${i} ${'x'.repeat(60)}`).join('\n');
+    const s = setup({ ...fixtureFiles('js-add'), 'notes.txt': big }, 6000);
+    const reads = Array.from({ length: 12 }, (_, i) => calls(['read', { path: 'notes.txt', offset: (i % 8) * 50 + 1, limit: 50 }]));
+    const m = new Model([calls(['set_check', { cmd: CHECK }]), ...reads, calls(FIX), calls(FINISH)]);
+    await runAgent(s.deps(m), 'Fix add in math.js');
+    const asks = m.requests.filter((r) => r.messages.at(-1)!.content.startsWith('Your context is nearly full'));
+    expect(asks.length).toBeGreaterThanOrEqual(2);
+    expect(asks[0]!.messages.at(-1)!.content).not.toContain('previous handover note');
+    expect(asks[1]!.messages.at(-1)!.content).toContain('previous handover note');
+    expect(asks[1]!.messages.at(-1)!.content).toContain('add() subtracts; fix in math.js line 2.');
+  });
 });
 
 describe('library index in the loop', () => {

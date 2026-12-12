@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { baseProblem, type Checkpoint, fileStates } from '../agent/checkpoint';
+import { baseProblem, type Checkpoint, fileStates, type Writes } from '../agent/checkpoint';
 import { changedFiles, git } from '../git/git';
 
 /** A file a restore changes: the lines that go in and out, between what is on disk and what will be there. */
@@ -22,8 +22,6 @@ export interface RestoreResult {
 
 /** A file's content: its text, its bytes when it is not UTF-8, or nothing when it does not exist. */
 type Saved = { text: string } | { bytes: Buffer } | null;
-
-type Writes = Record<string, string | Buffer | null>;
 
 const textOf = (s: Saved): string => (s === null ? '' : 'text' in s ? s.text : '');
 const bytesOf = (s: Saved): string | Buffer | null => (s === null ? null : 'text' in s ? s.text : s.bytes);

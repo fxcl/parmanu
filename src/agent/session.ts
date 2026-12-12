@@ -4,15 +4,21 @@ import type { Message } from '../llm/types';
 
 /**
  * The conversation, kept append-only so the server's prompt cache stays warm (on a hybrid model a cache can't be
- * rolled back, so editing old messages costs a full re-prefill). Every message goes to disk as it is added, so a
- * run can be resumed after a crash: the latest `base` record plus the messages after it rebuild the conversation.
+ * rolled back, so editing old messages costs a full re-prefill). Every message goes to disk as it is added, so a run
+ * can be resumed after a crash. A compaction or a fresh-start pass writes a small `rebase` record — the kept head and
+ * where it took over — instead of the whole array again, so the file keeps every message of the run and does not grow
+ * with every compaction; the live view is rebuilt on load. v1 files, whose `base` records carry the whole array, are
+ * read the same way (a dangling reply found on load is cut, with a `truncate` record); nothing writes `base` any more.
  */
 export type SessionRecord =
   | { k: 'meta'; task: string; model: string; base: string; window: number }
-  | { k: 'base'; messages: Message[]; reason: string; tokensBefore: number }
+  | { k: 'start'; messages: Message[] }
   | { k: 'msg'; m: Message }
+  | { k: 'rebase'; head: Message[]; keepFrom: number; reason: string; tokensBefore: number }
+  | { k: 'truncate'; count: number; reason: string }
   | { k: 'usage'; prompt: number; count: number }
-  | { k: 'state'; data: Record<string, unknown> };
+  | { k: 'state'; data: Record<string, unknown> }
+  | { k: 'base'; messages: Message[]; reason: string; tokensBefore: number };
 
 /** About 3.2 characters per token for code and logs; slightly high on purpose, so budgets err on the safe side. */
 export const estimate = (m: Message) =>
@@ -41,7 +47,8 @@ export class Session {
   start(meta: Omit<Extract<SessionRecord, { k: 'meta' }>, 'k'>, messages: Message[]): void {
     this.meta = { k: 'meta', ...meta };
     this.write(this.meta);
-    this.rebase(messages, 'start', 0);
+    this.write({ k: 'start', messages });
+    this.messages = [...messages];
   }
 
   push(m: Message): void {
@@ -49,24 +56,35 @@ export class Session {
     this.write({ k: 'msg', m });
   }
 
-  /** Replaces the conversation (after a compaction) and records it as the new starting point for a resume. */
-  rebase(messages: Message[], reason: string, tokensBefore: number): void {
-    this.messages = [...messages];
+  /**
+   * Replaces the conversation with `head` plus the kept tail `keep` (a suffix of the current view) and records the
+   * switch as the new starting point for a resume. The messages of `keep` stay in the file as the `msg` records they
+   * already are; only the head is written here.
+   */
+  rebase(head: Message[], keep: Message[], reason: string, tokensBefore: number): void {
+    // The file records only where the kept messages start, so what is kept has to be what the conversation ends with,
+    // as the file holds it. Anything else would make a resumed run differ from the live one, and a record cannot be
+    // taken back.
+    const keepFrom = this.messages.length - keep.length;
+    for (let i = 0; i < keep.length; i++) {
+      if (JSON.stringify(this.messages[keepFrom + i]) !== JSON.stringify(keep[i])) throw new Error('cannot rebase: the messages to keep are not what the conversation ends with');
+    }
+    this.compactions++;
+    this.write({ k: 'rebase', head, keepFrom, reason, tokensBefore });
     this.measured = 0;
     this.measuredCount = 0;
-    if (reason !== 'start') this.compactions++;
-    this.write({ k: 'base', messages: this.messages, reason, tokensBefore });
+    this.messages = [...head, ...keep];
   }
 
   /** Drops the messages from `count` on, without counting a compaction: a repeated reply left in the history invites the next. */
   truncate(count: number, reason: string): void {
     if (count >= this.messages.length) return;
+    this.write({ k: 'truncate', count, reason });
     this.messages = this.messages.slice(0, count);
     if (this.measuredCount > count) {
       this.measured = 0;
       this.measuredCount = 0;
     }
-    this.write({ k: 'base', messages: this.messages, reason, tokensBefore: 0 });
   }
 
   /** Records the server's prompt-token count for the request that was just sent. */
@@ -104,13 +122,25 @@ export class Session {
         continue; // a line cut off by the crash
       }
       if (r.k === 'meta') s.meta = r;
-      else if (r.k === 'base') {
+      // 'base' is v1: a compaction that wrote the whole array. 'rebase'/'truncate' are v2 deltas.
+      else if (r.k === 'start' || r.k === 'base') {
         s.messages = [...r.messages];
         s.measured = 0;
         s.measuredCount = 0;
-        if (r.reason !== 'start') s.compactions++;
+        if (r.k === 'base' && r.reason !== 'start') s.compactions++;
       } else if (r.k === 'msg') s.messages.push(r.m);
-      else if (r.k === 'usage') {
+      else if (r.k === 'rebase') {
+        s.messages = [...r.head, ...s.messages.slice(r.keepFrom)];
+        s.measured = 0;
+        s.measuredCount = 0;
+        s.compactions++;
+      } else if (r.k === 'truncate') {
+        s.messages = s.messages.slice(0, r.count);
+        if (s.measuredCount > r.count) {
+          s.measured = 0;
+          s.measuredCount = 0;
+        }
+      } else if (r.k === 'usage') {
         s.measured = r.prompt;
         s.measuredCount = r.count;
       } else if (r.k === 'state') s.state = { ...s.state, ...r.data };
@@ -125,8 +155,8 @@ export class Session {
       if (m.role !== 'assistant' || !m.toolCalls?.length) continue;
       const answered = new Set(this.messages.slice(i + 1).filter((x) => x.role === 'tool').map((x) => x.toolCallId));
       if (m.toolCalls.every((c) => answered.has(c.id))) return;
+      this.write({ k: 'truncate', count: i, reason: 'resume' });
       this.messages = this.messages.slice(0, i);
-      this.write({ k: 'base', messages: this.messages, reason: 'resume', tokensBefore: 0 });
       return;
     }
   }
