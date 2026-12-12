@@ -13,9 +13,10 @@ import { formatProgress } from '../progress';
 import { VERSION } from '../version';
 import { discoverStyles, findStyle } from '../resources/styles';
 import { doctor, formatChecks, probe } from './doctor';
-import type { ChatRuntime } from '../runtime/chat';
+import type { ChatRuntime, RestorePreview } from '../runtime/chat';
 import { exportHtml, exportJsonl, importJsonl } from '../sessions/export';
 import { listSessions, type SessionEntry, trashDir } from '../sessions/index';
+import type { RestoreChange, RestoreResult } from '../sessions/restore';
 import { shareGist } from '../sessions/share';
 import { writeInfo } from '../sessions/turns';
 import { authPath, removeKey, setKey } from '../models/auth';
@@ -60,7 +61,7 @@ export const COMMANDS: Command[] = [
   { name: 'settings', help: 'show settings; /settings set <key> <value>' },
   { name: 'trust', help: "trust this project: load its .anu models, skills, prompts and system prompt" },
   { name: 'memory', help: 'open a memory file (AGENTS.md…); /memory add <text>, or start a message with #' },
-  { name: 'hooks', help: 'the hook commands and extensions this chat loaded' },
+  { name: 'hooks', help: 'the hook commands this chat loaded, the ones it skips, and the extensions' },
   { name: 'agents', help: 'the subagents the model can start, and the ones running; /agents stop <id>' },
   { name: 'mcp', help: 'the MCP servers; /mcp tools [server]; /mcp reconnect <server>' },
   { name: 'permissions', help: 'the mode and rules; /permissions allow|ask|deny <rule>; /permissions mode <mode>' },
@@ -80,6 +81,7 @@ export const HELP = [
   '  Ctrl+L pick a model; Ctrl+P / Shift+Ctrl+P cycle the scoped models; Shift+Tab permission mode; Alt+T thinking level',
   '  Turn running: Enter steers it, Alt+Enter sends after it ends; Esc stops, queued text comes back',
   '  Ctrl+G edit the message in $VISUAL/$EDITOR; Ctrl+X copy the last answer',
+  '  Ctrl+F find a line of the conversation; Ctrl+R search the messages sent before',
   '  Alt+V attach the clipboard image; @file.png sends a picture (models with image input)',
   '  !cmd run a command, its output goes with your next message; !!cmd only shows it',
   '  # text remembers a line in AGENTS.md (project, local or user)',
@@ -99,7 +101,7 @@ export const INIT_PROMPT = [
 export interface CommandHost {
   runtime: Pick<
     ChatRuntime,
-    'state' | 'setModel' | 'permissions' | 'setMode' | 'newSession' | 'resume' | 'busy' | 'fork' | 'clone' | 'navigate' | 'restoreFiles' | 'branchSummary' | 'compact' | 'name' | 'label' | 'turnList' | 'info' | 'runDir' | 'runsDir' | 'agents' | 'agentList' | 'stopAgent' | 'mcpChanged' | 'contextUsage' | 'outputStyle' | 'setOutputStyle' | 'backgroundJobs' | 'killBackground'
+    'state' | 'setModel' | 'permissions' | 'setMode' | 'newSession' | 'resume' | 'busy' | 'fork' | 'clone' | 'navigate' | 'restoreFiles' | 'restorePreview' | 'branchSummary' | 'compact' | 'name' | 'label' | 'turnList' | 'info' | 'runDir' | 'runsDir' | 'agents' | 'agentList' | 'stopAgent' | 'mcpChanged' | 'contextUsage' | 'outputStyle' | 'setOutputStyle' | 'backgroundJobs' | 'killBackground'
   >;
   note(text: string, tone?: Tone): void;
   pick(spec: DialogSpec): Promise<DialogResult>;
@@ -251,6 +253,54 @@ const REWIND = {
   chat: 'Restore the conversation, keep the code',
   code: 'Restore the code, keep the conversation',
 };
+
+/** How many changed files a restore preview lists before "… and N more". */
+const PREVIEW_ROWS = 8;
+const PUT_BACK = 'Put them back as they were before that message';
+
+/** What undoing a message's file changes would do, as the body of the dialog that asks for it. */
+function restoreBody(p: RestorePreview): string {
+  if (p.refused) return `Nothing can be put back: ${p.refused}`;
+  if (!p.changes.length && !p.conflicts.length) return 'The files are already as they were before that message: nothing to put back.';
+  const files = (c: RestoreChange) => `  ${c.path}  ${c.binary ? '(not a text file)' : `+${c.add} −${c.del}`}`;
+  const lines = p.changes.slice(0, PREVIEW_ROWS).map(files);
+  if (p.changes.length > PREVIEW_ROWS) lines.push(`  … and ${p.changes.length - PREVIEW_ROWS} more`);
+  const head = p.whole
+    ? 'The files go back to how they were before that message (files made since go too):'
+    : "That message's own file changes are taken out; what was changed in them since stays:";
+  const left = p.conflicts.length ? `Changed again since, on the same lines, so left alone unless you insist: ${p.conflicts.slice(0, 3).join(', ')}${p.conflicts.length > 3 ? ` +${p.conflicts.length - 3}` : ''}` : '';
+  return [head, ...lines, left].filter(Boolean).join('\n');
+}
+
+/** Without a file checkpoint (not a git repository, or a turn still running) only the conversation can go back. */
+function previewBody(h: CommandHost, i: number): string {
+  try {
+    return restoreBody(h.runtime.restorePreview(i));
+  } catch {
+    return 'No file checkpoint for that message: only the conversation can go back.';
+  }
+}
+
+/**
+ * Undoes message i's file changes (after: how the note ends). A file changed again since, on lines next to the
+ * message's own changes, is left alone; the user is asked before it is put back over what is there.
+ */
+async function undoFiles(h: CommandHost, i: number, after: string): Promise<void> {
+  const r = h.runtime.restoreFiles(i);
+  const count = (x: RestoreResult) => `${x.changes.length} file${x.changes.length === 1 ? '' : 's'}`;
+  const changed = (x: RestoreResult) => (x.changes.length ? `${count(x)} changed` : 'nothing needed changing');
+  if (!r.conflicts.length) return h.note(`Undid the file changes of message ${i + 1}: ${changed(r)}${after}.`);
+  const one = r.conflicts.length === 1;
+  const over = await h.pick({
+    title: `${r.conflicts.length} file${one ? '' : 's'} changed again since message ${i + 1}`,
+    body: `Left as ${one ? 'it is' : 'they are'}: ${r.conflicts.join(', ')}. Changed after that message too, on lines next to its own. Putting ${one ? 'it' : 'them'} back replaces what is there now; a copy of that is kept in the run directory.`,
+    options: ['Leave as they are', PUT_BACK],
+  });
+  const list = r.conflicts.join(', ');
+  if (over?.choice !== PUT_BACK) return h.note(`Undid the file changes of message ${i + 1}: ${changed(r)}; ${list} left alone, changed again since${after}.`);
+  const f = h.runtime.restoreFiles(i, { force: true });
+  h.note(`Undid the file changes of message ${i + 1}: ${changed(f)}; ${list} put back as they were before that message${after}.`);
+}
 
 /** Picks one of the session's messages; its 0-based index, or null. */
 async function pickTurn(h: CommandHost, title: string): Promise<number | null> {
@@ -413,24 +463,22 @@ const COMMAND_FNS: Record<string, (arg: string, h: CommandHost) => Promise<void>
     if (i === null) return;
     const what = await h.pick({
       title: `Rewind to before message ${i + 1}`,
+      body: previewBody(h, i),
       options: [REWIND.both, REWIND.chat, REWIND.code, 'Never mind'],
     });
     if (!what?.choice || what.choice === 'Never mind') return;
-    if (what.choice === REWIND.code) {
-      h.runtime.restoreFiles(i);
-      h.note(`Files restored to how they were before message ${i + 1}; the conversation is unchanged.`);
-      return;
-    }
-    const restoreFiles = what.choice === REWIND.both;
-    const text = h.runtime.navigate(i, { restoreFiles });
+    if (what.choice === REWIND.code) return undoFiles(h, i, '; the conversation is unchanged');
+    if (what.choice === REWIND.both) await undoFiles(h, i, '');
+    const text = h.runtime.navigate(i);
     h.setEditor(text);
-    h.note(`Rewound to before message ${i + 1}${restoreFiles ? ', files restored' : ', files kept'}. Edit the message and send it.`);
+    h.note(`Rewound to before message ${i + 1}${what.choice === REWIND.both ? ', its file changes undone' : ', files kept'}. Edit the message and send it.`);
   },
   async tree(_a, h) {
     const i = await pickTurn(h, 'Messages in this session');
     if (i === null) return;
     const what = await h.pick({
       title: `Message ${i + 1}`,
+      body: previewBody(h, i),
       options: ['Go back here, keep the files as they are', 'Go back here and restore the files', 'Label this message'],
     });
     if (!what?.choice) return;
@@ -454,9 +502,10 @@ const COMMAND_FNS: Record<string, (arg: string, h: CommandHost) => Promise<void>
       h.note('Summarizing the branch…');
       summary = await h.runtime.branchSummary(i, focus);
     }
-    const text = h.runtime.navigate(i, { restoreFiles, summary });
+    if (restoreFiles) await undoFiles(h, i, '');
+    const text = h.runtime.navigate(i, { summary });
     h.setEditor(text);
-    h.note(`Back at message ${i + 1} in a new session ${h.runtime.state().runId}${restoreFiles ? ', files restored' : ''}. Edit the message and send it.`);
+    h.note(`Back at message ${i + 1} in a new session ${h.runtime.state().runId}${restoreFiles ? ', its file changes undone' : ''}. Edit the message and send it.`);
   },
   export(arg, h) {
     const [fmt = 'html', ...rest] = arg.split(/\s+/).filter(Boolean);

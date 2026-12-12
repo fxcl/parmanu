@@ -4,14 +4,22 @@ Small commands for working in the chat. `/help` lists them all.
 
 ## Rewind
 
-`/rewind` (or Esc twice on an empty editor) picks an earlier message and asks what to undo:
+`/rewind` (or Esc twice on an empty editor) picks an earlier message, shows what putting the files back would change,
+and asks what to undo:
 
 - **Code and conversation**: the files go back to how they were before that message, and the conversation goes back
   to just before it. The message comes back in the editor to edit and send again.
 - **Conversation only**: the files stay as they are.
 - **Code only**: the files go back; the conversation is unchanged.
 
-File checkpoints are taken in a git repository, before each message you send. `/checkpoint` is the same command.
+In a git repository a file checkpoint is taken before each message you send and again when its turn ends. Putting the
+files back undoes that turn's own changes line by line: what you or a later message changed in those files since
+stays, and so do files made since. The dialog lists the files and the lines first. A file changed since on the same
+lines is left alone and named; you can still put it back as it was before the message, and a copy of what was there
+is kept under `checkpoints/` in the run directory. Nothing is written when a path is in the way (a directory where a
+file was, a symbolic link). The next message tells the model that the files were put back. A message whose turn ended
+without a checkpoint puts the whole tree back as it was before it, as before. `/checkpoint` is the same command, and
+`/tree` offers the same for any message.
 
 ## Memory
 
@@ -34,6 +42,11 @@ around the project and write an `AGENTS.md`.
 - `/cost` shows the tokens in and out of this session, and the cost when the model has a price.
 - `/doctor` checks the install: the version, git, bash, the settings files, the model server (and whether it lists
   the model), the MCP servers and the context files.
+
+The agent compacts the conversation before the context fills up. When the server still turns a prompt away as too
+long (its window is smaller than parmanu measured, or one step outgrew it), the conversation is compacted once more
+whatever the estimates say and the same turn is sent again. If it still does not fit, the run ends with an
+`infra_error` that says so: give the server a larger context or set `ANU_CTX` to the size it really serves.
 
 ## Output styles
 

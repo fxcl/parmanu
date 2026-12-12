@@ -43,21 +43,48 @@ export class StdioTransport implements Transport {
       while (nl >= 0) {
         const line = this.buf.slice(0, nl).trim();
         this.buf = this.buf.slice(nl + 1);
-        if (line) {
-          try {
-            this.onMessage(JSON.parse(line) as Json);
-          } catch {
-            // A server that logs to stdout breaks the protocol; such lines are skipped.
-          }
-        }
+        if (line) this.message(line);
         nl = this.buf.indexOf('\n');
       }
+    });
+    let exit: number | null | undefined;
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    this.child.on('exit', (code) => (exit = code));
+    this.child.stdout!.on('end', () => {
+      // The output can close right after a whole message but before its newline: the rest is still worth reading.
+      const rest = this.buf.trim();
+      this.buf = '';
+      if (rest) this.message(rest);
+      // Exit and EOF arrive in either order, and a server that did exit should say with which code: so wait a
+      // moment before blaming one that is still running.
+      grace = setTimeout(() => this.end(exit === undefined ? `the server closed its output without exiting${this.said()}` : this.exited(exit)), 100);
     });
     this.child.stderr!.setEncoding('utf8');
     this.child.stderr!.on('data', (d: string) => (this.errTail = (this.errTail + d).slice(-2000)));
     this.child.stdin!.on('error', () => {});
     this.child.on('error', (e) => this.end(e.message));
-    this.child.on('close', (code) => this.end(`exited with code ${code}${this.errTail.trim() ? `: ${this.errTail.trim().split('\n').at(-1)}` : ''}`));
+    this.child.on('close', (code) => {
+      clearTimeout(grace);
+      this.end(this.exited(code));
+    });
+  }
+
+  /** One line of the server's stdout as a message. */
+  private message(line: string): void {
+    try {
+      this.onMessage(JSON.parse(line) as Json);
+    } catch {
+      // A server that logs to stdout breaks the protocol; such lines are skipped.
+    }
+  }
+
+  private exited(code: number | null): string {
+    return `exited with code ${code}${this.said()}`;
+  }
+
+  /** The last line the server wrote to stderr, to say why it ended. */
+  private said(): string {
+    return this.errTail.trim() ? `: ${this.errTail.trim().split('\n').at(-1)}` : '';
   }
 
   private end(reason: string): void {
@@ -290,16 +317,23 @@ export class McpClient {
     await this.notify('notifications/initialized');
   }
 
-  /** Every page of a list method (tools/list, resources/list, prompts/list). */
+  /** Every page of a list method (tools/list, resources/list, prompts/list); one that does not end is an error. */
   private async listAll<T>(method: string, key: string): Promise<T[]> {
     const out: T[] = [];
+    const seen = new Set<string>();
     let cursor: string | undefined;
     for (let i = 0; i < 50; i++) {
       const r = (await this.request(method, cursor ? { cursor } : {})) as Record<string, unknown>;
-      out.push(...((r[key] as T[] | undefined) ?? []));
+      const page = r?.[key];
+      // A list that is not a list would be registered as so many entries: one per character.
+      if (page !== undefined && !Array.isArray(page)) throw new Error(`${method}: the server's ${key} is not a list`);
+      out.push(...((page as T[] | undefined) ?? []));
       cursor = typeof r.nextCursor === 'string' && r.nextCursor ? r.nextCursor : undefined;
       if (!cursor) break;
+      if (seen.has(cursor)) throw new Error(`${method}: the server sent cursor ${JSON.stringify(cursor)} again, so the list never ends`);
+      seen.add(cursor);
     }
+    if (cursor) throw new Error(`${method}: more than 50 pages, so the list is incomplete`);
     return out;
   }
 

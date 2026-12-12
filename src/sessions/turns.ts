@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -14,6 +14,8 @@ export interface TurnMark {
   at: number;
   /** checkpoints/<n>.json in the run directory, when the root is a git repo. */
   cp?: string;
+  /** checkpoints/<n>.end.json: the files as the message's turn left them. Absent when the turn did not end cleanly or ran under an earlier version. */
+  end?: string;
 }
 
 /** Per-run facts outside the session file: a name, where it was forked from, labels on turns. */
@@ -45,6 +47,17 @@ export function readTurns(runDir: string): TurnMark[] {
 export function addTurn(runDir: string, t: TurnMark): void {
   mkdirSync(runDir, { recursive: true });
   appendFileSync(turnsFile(runDir), JSON.stringify(t) + '\n');
+}
+
+/** Names the checkpoint taken when message `turn` ended. The file has a line a message, so it is written again whole. */
+export function setTurnEnd(runDir: string, turn: number, end: string): void {
+  const turns = readTurns(runDir);
+  if (!turns[turn]) return;
+  turns[turn] = { ...turns[turn]!, end };
+  // Through a new file that replaces the old one at once: a crash on the way leaves the marks as they were.
+  const next = `${turnsFile(runDir)}.${process.pid}.tmp`;
+  writeFileSync(next, turns.map((t) => JSON.stringify(t)).join('\n') + '\n');
+  renameSync(next, turnsFile(runDir));
 }
 
 /** Complete (newline-terminated) lines in a file; 0 when it does not exist. */
@@ -93,7 +106,7 @@ export function copyRun(srcDir: string, dstDir: string, turn: number | null): vo
   const cps = join(srcDir, 'checkpoints');
   if (existsSync(cps)) {
     mkdirSync(join(dstDir, 'checkpoints'), { recursive: true });
-    const wanted = new Set(keep.map((t) => t.cp).filter(Boolean));
+    const wanted = new Set(keep.flatMap((t) => [t.cp, t.end]).filter((f): f is string => Boolean(f)));
     for (const f of readdirSync(cps)) if (wanted.has(f)) copyFileSync(join(cps, f), join(dstDir, 'checkpoints', f));
   }
   const info = readInfo(srcDir);

@@ -1,4 +1,5 @@
-import { InfraError } from './client';
+import { ContextOverflowError, InfraError } from './client';
+import { isContextOverflow } from './errors';
 import type { Delta } from './stream';
 import type { ChatRequest, ChatResult, LLM, Message, ToolCall } from './types';
 
@@ -134,18 +135,22 @@ export class AnthropicClient implements LLM {
         });
         if (res.ok) return body.stream ? await this.readStream(res) : await res.json();
         lastErr = `HTTP ${res.status}`;
+        // The body is read only to tell the failures apart; it is never quoted: error messages reach the model.
+        const detail = res.status === 413 ? '' : await res.text().catch(() => '');
+        if (res.status === 413 || isContextOverflow(detail, res.status)) {
+          // Resending cannot make the prompt fit, so this is not retried whatever the status.
+          throw new ContextOverflowError(`LLM request rejected: the context no longer fits the model's window (HTTP ${res.status})`);
+        }
         const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
         if (!retryable) {
-          const detail = await res.text().catch(() => '');
-          throw new InfraError(`LLM request rejected: ${lastErr} ${detail.slice(0, 300)}`.trim());
+          throw new InfraError(`LLM request rejected: ${lastErr}`);
         }
         const ra = Number(res.headers.get('retry-after'));
         if (Number.isFinite(ra) && ra >= 0 && res.headers.has('retry-after')) wait = Math.min(ra * 1000, 60_000) || 1;
       } catch (e) {
         if (e instanceof InfraError) throw e;
         lastErr = (e as Error).name || 'network error';
-      }
-    }
+      }    }
     throw new InfraError(`LLM request failed after ${retries + 1} attempts: ${lastErr}`);
   }
 
@@ -155,6 +160,7 @@ export class AnthropicClient implements LLM {
     const partial: string[] = [];
     let usage: Record<string, unknown> = {};
     let stop: string | null = null;
+    let stopped = false;
     const handle = (line: string) => {
       if (!line.startsWith('data:')) return;
       let e: any;
@@ -193,6 +199,11 @@ export class AnthropicClient implements LLM {
       } else if (e.type === 'message_delta') {
         if (e.delta?.stop_reason) stop = e.delta.stop_reason;
         usage = { ...usage, ...e.usage };
+      } else if (e.type === 'message_stop') {
+        stopped = true;
+      } else if (e.type === 'error') {
+        // The server's own text is not repeated: error messages are shown to the model, which must not read them.
+        throw new InfraError('the server failed mid-stream');
       }
     };
     const dec = new TextDecoder();
@@ -207,6 +218,8 @@ export class AnthropicClient implements LLM {
       }
     }
     handle(buf.trim());
+    // A server that crashes or is killed mid-reply just closes the stream; half a reply must not pass for a whole one.
+    if (!stopped && !stop) throw new InfraError('the reply was cut off before it finished (the stream ended without a stop reason)');
     return { content: blocks.filter(Boolean), stop_reason: stop, usage };
   }
 }

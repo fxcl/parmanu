@@ -85,4 +85,53 @@ describe('Transcript', () => {
     expect(argSummary({ cmd: 'ls\npwd' })).toBe('ls');
     expect(argSummary({ n: 1 })).toBe('{"n":1}');
   });
+
+  test("text from the model and from tools is cleaned as it comes in: no escape, no style of its own", () => {
+    const t = new Transcript();
+    t.apply({ t: 'delta', reasoning: 'hmm\x1b[2J' });
+    t.apply({ t: 'delta', content: 'be\x1b[' });
+    t.apply({ t: 'delta', content: '31mfore' });
+    t.apply({ t: 'assistant', text: 'before\x1b]52;c;aGk=\x07after', toolCalls: [] });
+    t.apply({ t: 'ledger', r: { t: 'tool_call', ts: 0, name: 'bash', args: { cmd: 'cat x' }, ok: false, output: 'oops\x1b]8;;http://x\x07\r\nmore' } });
+    t.note('\x1b]0;pwned\x07a note', 'red');
+    t.apply({ t: 'ledger', r: { t: 'tool_call', ts: 0, name: 'bash', args: { cmd: 'rm\x1b[2J -rf x' }, ok: true, output: '' } });
+    const [thinking, answer, tool, note, head] = t.entries;
+    expect(thinking).toMatchObject({ text: 'hmm' });
+    expect(answer).toMatchObject({ text: 'beforeafter' });
+    expect(tool).toMatchObject({ output: 'oops\nmore' });
+    expect(note).toMatchObject({ text: 'a note' });
+    expect(t.answer()).toBe('beforeafter');
+    t.expanded = true;
+    const screen = t.render(60).join('\n');
+    expect(screen).not.toContain('\x1b]');
+    expect(screen).not.toContain('\x1b[2J');
+    expect(screen).toContain('rm -rf x');
+    expect(head).toBeDefined();
+  });
+
+  test('a replayed message and summary are cleaned too', () => {
+    const t = new Transcript();
+    t.replay([
+      { t: 'user_message', ts: 0, text: 'hi\x1b[2J' },
+      { t: 'final', ts: 0, summary: 'done\x1b]52;c;z\x07' },
+    ]);
+    expect(t.answer()).toBe('done');
+    expect(t.entries[0]).toMatchObject({ text: 'hi' });
+  });
+
+  test('an escape cut off at the end of a reply does not eat the first character of the next one; CRLF split over two pieces is one line break', () => {
+    const t = new Transcript();
+    t.apply({ t: 'delta', content: 'a\x1b[0' });
+    t.apply({ t: 'assistant', text: 'a', toolCalls: [] });
+    t.apply({ t: 'delta', content: 'Sure' });
+    t.apply({ t: 'assistant', text: 'Sure', toolCalls: [] });
+    expect(t.entries.at(-1)).toMatchObject({ text: 'Sure' });
+    t.apply({ t: 'delta', content: 'one\r' });
+    t.apply({ t: 'delta', content: '\ntwo' });
+    expect(t.entries.at(-1)).toMatchObject({ text: 'one\ntwo' });
+    t.apply({ t: 'delta', reasoning: 'think\x1b[3' });
+    t.apply({ t: 'error', message: 'cut off' });
+    t.apply({ t: 'delta', reasoning: 'fine' });
+    expect(t.entries.at(-1)).toMatchObject({ text: 'fine' });
+  });
 });

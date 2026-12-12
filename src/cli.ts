@@ -28,6 +28,7 @@ import { type Profile, profileFor, withEnvTemperature } from './llm/profiles';
 import type { LLM } from './llm/types';
 import { buildAgentDeps, type Env } from './runtime/deps';
 import type { SessionSetup } from './session/build';
+import { forTerminal } from './tui/clean';
 import type { Terminal } from './tui/terminal';
 import { VERSION } from './version';
 import { docText, docTopics } from './docs/embedded';
@@ -663,8 +664,10 @@ export async function runTask(o: TaskOpts, io: CliIO): Promise<number> {
 
 if (import.meta.main) {
   const code = await main(Bun.argv.slice(2), {
-    out: (s) => console.log(s),
-    err: (s) => console.error(s),
+    // At a terminal, what the model, a tool or a config file wrote is cleaned of escape sequences; a pipe or a file
+    // is read by a program and gets the text as it was written.
+    out: forTerminal((s) => console.log(s), process.stdout.isTTY),
+    err: forTerminal((s) => console.error(s), process.stderr.isTTY),
     env: process.env,
     cwd: process.cwd(),
     isTTY: Boolean(process.stdin.isTTY && process.stderr.isTTY),

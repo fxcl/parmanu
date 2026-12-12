@@ -26,6 +26,8 @@ function host(over: Partial<CommandHost> = {}, answer: DialogResult | DialogResu
   const notes: string[] = [];
   const picked: DialogSpec[] = [];
   const replayed: LedgerRecord[][] = [];
+  /** What the fake restoreFiles reports as changed again since the message and overlapping it. */
+  const conflicts: string[] = [];
   const st = { runId: 'run-now', model: 'm1', busy: false, turns: 2 };
   const calls: string[] = [];
   const h: CommandHost = {
@@ -66,9 +68,11 @@ function host(over: Partial<CommandHost> = {}, answer: DialogResult | DialogResu
         calls.push(`navigate ${t} ${o.restoreFiles ? 'restore' : 'keep'} ${o.summary ?? '-'}`);
         return ['first msg', 'second msg'][t]!;
       },
-      restoreFiles: (t: number) => {
-        calls.push(`restore ${t}`);
+      restoreFiles: (t: number, o: { force?: boolean } = {}) => {
+        calls.push(`restore ${t}${o.force ? ' force' : ''}`);
+        return { changes: [], conflicts: o.force ? [] : conflicts.splice(0) };
       },
+      restorePreview: () => ({ whole: false, changes: [], conflicts: [...conflicts] }),
       branchSummary: async (t: number, focus?: string) => {
         calls.push(`summary ${t} ${focus ?? '-'}`);
         return 'S';
@@ -97,7 +101,7 @@ function host(over: Partial<CommandHost> = {}, answer: DialogResult | DialogResu
     apiKey: undefined,
     ...over,
   };
-  return { h, root, notes, picked, replayed, calls };
+  return { h, root, notes, picked, replayed, calls, conflicts };
 }
 
 describe('runCommand', () => {
@@ -205,7 +209,7 @@ describe('session commands', () => {
       { text: 'the parser bug' },
     ]);
     await runCommand('/tree', h);
-    expect(calls).toEqual(['summary 0 the parser bug', 'navigate 0 restore S', 'editor first msg']);
+    expect(calls).toEqual(['summary 0 the parser bug', 'restore 0', 'navigate 0 keep S', 'editor first msg']);
   });
 
   test('/tree: go back keeping files and no summary; labels show in the list', async () => {
@@ -229,7 +233,7 @@ describe('session commands', () => {
   test('/rewind: the code and the conversation, the conversation only, or the code only', async () => {
     const both = host({}, [{ choice: '1) first msg', text: '' }, { choice: 'Restore the code and the conversation', text: '' }]);
     await runCommand('/rewind', both.h);
-    expect(both.calls).toEqual(['navigate 0 restore -', 'editor first msg']);
+    expect(both.calls).toEqual(['restore 0', 'navigate 0 keep -', 'editor first msg']);
     const chat = host({}, [{ choice: '2) second msg', text: '' }, { choice: 'Restore the conversation, keep the code', text: '' }]);
     await runCommand('/checkpoint', chat.h);
     expect(chat.calls).toEqual(['navigate 1 keep -', 'editor second msg']);
@@ -240,6 +244,45 @@ describe('session commands', () => {
     const no = host({}, [{ choice: '1) first msg', text: '' }, { choice: 'Never mind', text: '' }]);
     await runCommand('/rewind', no.h);
     expect(no.calls).toEqual([]);
+  });
+
+  test('/rewind shows what it would change first, and asks before replacing a file changed again since the message', async () => {
+    const shown = host({}, [{ choice: '1) first msg', text: '' }, { choice: 'Restore the code, keep the conversation', text: '' }]);
+    shown.h.runtime.restorePreview = () => ({ whole: false, changes: [{ path: 'src/a.ts', add: 12, del: 3, binary: false }, { path: 'img.png', add: 0, del: 0, binary: true }], conflicts: ['src/b.ts'] });
+    shown.conflicts.push('src/b.ts');
+    await runCommand('/rewind', shown.h);
+    expect(shown.picked[1]!.body).toContain('src/a.ts  +12 −3');
+    expect(shown.picked[1]!.body).toContain('img.png  (not a text file)');
+    expect(shown.picked[1]!.body).toContain('src/b.ts');
+    expect(shown.picked[2]!.title).toBe('1 file changed again since message 1');
+    expect(shown.calls).toEqual(['restore 0']);
+    expect(shown.notes.at(-1)).toContain('the conversation is unchanged');
+    expect(shown.notes.at(-1)).toContain('src/b.ts');
+
+    const insist = host(
+      {},
+      [
+        { choice: '1) first msg', text: '' },
+        { choice: 'Restore the code and the conversation', text: '' },
+        { choice: 'Put them back as they were before that message', text: '' },
+      ],
+    );
+    insist.conflicts.push('src/b.ts');
+    await runCommand('/rewind', insist.h);
+    expect(insist.picked[2]!.title).toContain('1 file changed again since message 1');
+    expect(insist.calls).toEqual(['restore 0', 'restore 0 force', 'navigate 0 keep -', 'editor first msg']);
+  });
+
+  test('/rewind says when a file is in the way and nothing was put back', async () => {
+    const blocked = host({}, [{ choice: '1) first msg', text: '' }, { choice: 'Restore the code, keep the conversation', text: '' }]);
+    blocked.h.runtime.restorePreview = () => ({ whole: false, changes: [], conflicts: [], refused: 'a.ts: it is a directory now' });
+    blocked.h.runtime.restoreFiles = () => {
+      throw new Error('Nothing was restored: a.ts: it is a directory now');
+    };
+    await runCommand('/rewind', blocked.h);
+    expect(blocked.picked[1]!.body).toContain('Nothing can be put back: a.ts: it is a directory now');
+    expect(blocked.notes.at(-1)).toBe('Nothing was restored: a.ts: it is a directory now');
+    expect(blocked.calls).toEqual([]);
   });
 
   test('/tree with no messages yet', async () => {

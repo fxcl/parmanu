@@ -4,6 +4,7 @@ import type { Mode } from '../perm/policy';
 import type { AskAnswer, AskTrigger } from '../signals/types';
 import { Editor } from './editor';
 import type { Key } from './keys';
+import { clean } from './clean';
 import { bold, cite, inverse, muted } from './style';
 import { pad, wrap } from './width';
 
@@ -103,37 +104,45 @@ export class Dialog {
     }
   }
 
-  /** The dialog box, every line exactly width columns. */
-  render(width: number): string[] {
+  /**
+   * The dialog box, every line exactly width columns. Given the terminal's height, the options are windowed: when
+   * there are more of them than fit, a window around the selected one.
+   */
+  render(width: number, height?: number): string[] {
     const inner = Math.max(10, width - 4);
     const line = (s: string) => `${cite('│')} ${pad(s, inner)} ${cite('│')}`;
-    const head = `─ ${this.spec.title} `;
-    const out = [cite(`╭${head}${'─'.repeat(Math.max(0, inner + 2 - head.length))}╮`)];
-    for (const para of (this.spec.body ?? '').split('\n').filter(Boolean)) for (const w of wrap(para, inner)) out.push(line(w));
-    if (this.spec.body) out.push(line(''));
-    if (this.spec.filter) out.push(line(muted(this.query ? `filter: ${this.query}` : 'type to filter')));
+    const head = `─ ${clean(this.spec.title)} `;
+    const before = [cite(`╭${head}${'─'.repeat(Math.max(0, inner + 2 - head.length))}╮`)];
+    for (const para of clean(this.spec.body ?? '').split('\n').filter(Boolean)) for (const w of wrap(para, inner)) before.push(line(w));
+    if (this.spec.body) before.push(line(''));
     const shown = this.shown();
-    if (this.spec.filter && shown.length === 0) out.push(line(muted('no match')));
-    shown.forEach((o, i) => {
-      const label = `${i + 1}) ${o}`;
-      for (const [j, w] of wrap(label, inner - 2).entries()) {
-        const row = (j === 0 ? (i === this.sel && !this.typing ? '› ' : '  ') : '  ') + w;
-        out.push(line(i === this.sel && !this.typing ? bold(row) : row));
-      }
-    });
+    const mid: string[] = [];
+    if (this.spec.filter) mid.push(line(muted(this.query ? `filter: ${this.query}  ${shown.length ? this.sel + 1 : 0}/${shown.length}` : 'type to filter')));
+    if (this.spec.filter && shown.length === 0) mid.push(line(muted('no match')));
+    const after: string[] = [];
     if (this.spec.hint) {
-      out.push(line(''));
-      out.push(line(muted(this.spec.hint)));
+      after.push(line(''));
+      after.push(line(muted(clean(this.spec.hint))));
     }
     if (this.spec.freeText) {
-      out.push(line(''));
+      after.push(line(''));
       const typed = this.spec.mask ? '•'.repeat(this.editor.text().length) : this.editor.text();
-      if (this.typing) for (const w of wrap(`> ${typed}${inverse(' ')}`, inner)) out.push(line(w));
-      else out.push(line(muted('or type an answer')));
+      if (this.typing) for (const w of wrap(`> ${typed}${inverse(' ')}`, inner)) after.push(line(w));
+      else after.push(line(muted('or type an answer')));
     }
-    out.push(line(muted(this.typing ? 'Enter send  Esc back' : '↑↓ or 1-9 pick  Enter confirm  Esc skip')));
-    out.push(cite(`╰${'─'.repeat(inner + 2)}╯`));
-    return out;
+    after.push(line(muted(this.typing ? 'Enter send  Esc back' : '↑↓ or 1-9 pick  Enter confirm  Esc skip')));
+    after.push(cite(`╰${'─'.repeat(inner + 2)}╯`));
+    const rows = shown.flatMap((o, i) => wrap(`${i + 1}) ${clean(o)}`, inner - 2).map((w, j) => ({ i, w, first: j === 0 })));
+    // The transcript keeps at least one row above the box (the header and the footer take two).
+    const room = height === undefined ? rows.length : Math.max(1, height - 3 - before.length - mid.length - after.length);
+    const at = rows.findIndex((r) => r.i === this.sel);
+    const first = rows.length > room ? Math.max(0, Math.min((at < 0 ? 0 : at) - Math.floor(room / 2), rows.length - room)) : 0;
+    const out = [...before, ...mid];
+    for (const r of rows.slice(first, first + room)) {
+      const row = (r.first ? (r.i === this.sel && !this.typing ? '› ' : '  ') : '  ') + r.w;
+      out.push(line(r.i === this.sel && !this.typing ? bold(row) : row));
+    }
+    return [...out, ...after];
   }
 }
 

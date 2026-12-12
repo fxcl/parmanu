@@ -1,5 +1,16 @@
+import { isContextOverflow } from './errors';
+
 /** A piece of streamed text, thinking, or a tool call's arguments (toolArgs, for the call named tool) as they arrive. */
 export type Delta = { content?: string; reasoning?: string; tool?: string; toolArgs?: string };
+
+/**
+ * A reply that started but did not finish. `overflow` marks the one cause that sending the same prompt again cannot fix.
+ */
+export class StreamError extends Error {
+  constructor(message: string, readonly overflow = false) {
+    super(message);
+  }
+}
 
 /**
  * Reads a /chat/completions server-sent-event stream and rebuilds the body a non-streamed request would have
@@ -10,12 +21,14 @@ export async function readStream(res: Response, onDelta: (d: Delta) => void): Pr
   let content = '';
   let reasoning = '';
   let finish: string | null = null;
+  let done = false;
   let usage: unknown;
   let timings: unknown;
   const calls: Array<{ id?: string; name: string; args: string }> = [];
   const handle = (line: string) => {
     if (!line.startsWith('data:')) return;
     const data = line.slice(5).trim();
+    if (data === '[DONE]') done = true;
     if (!data || data === '[DONE]') return;
     let j: any;
     try {
@@ -26,6 +39,12 @@ export async function readStream(res: Response, onDelta: (d: Delta) => void): Pr
     if (j.usage) usage = j.usage;
     if (j.timings) timings = j.timings;
     const ch = j.choices?.[0];
+    // A server that fails after it has started replying reports that inside the stream.
+    if (j.error && !ch) {
+      // The server's own text is not repeated: error messages are shown to the model, which must not read them.
+      const overflow = isContextOverflow(data);
+      throw new StreamError(overflow ? "the context no longer fits the model's window" : 'the server failed mid-stream', overflow);
+    }
     if (!ch) return;
     if (ch.finish_reason) finish = ch.finish_reason;
     const d = ch.delta ?? {};
@@ -60,6 +79,8 @@ export async function readStream(res: Response, onDelta: (d: Delta) => void): Pr
     }
   }
   handle(buf.trim());
+  // A server that crashes or is killed mid-reply just closes the stream; half a reply must not pass for a whole one.
+  if (!done && !finish) throw new StreamError('the reply was cut off before it finished (the stream ended without a finish reason)');
   const message: Record<string, unknown> = { content };
   if (reasoning) message.reasoning_content = reasoning;
   const toolCalls = calls

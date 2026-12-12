@@ -164,7 +164,9 @@ See [web](docs/web.md).
 
 ## Rewind, memory and other chat commands
 
-`/rewind` (Esc Esc) undoes to an earlier message: the code, the conversation or both. A line starting with `# `
+`/rewind` (Esc Esc) undoes to an earlier message: the code, the conversation or both; the files that message's turn
+changed go back line by line, keeping what changed since. **Ctrl+F** finds a line of the conversation and **Ctrl+R**
+searches the messages you sent before. A line starting with `# `
 goes to a memory file (`AGENTS.md`, `AGENTS.local.md` or `~/.anu/AGENTS.md`). `/context`, `/cost`, `/doctor`, `/init`,
 `/output-style`, a `ANU_STATUS_LINE` command and background shells (`/bashes`) are there too. See [chat](docs/chat.md).
 

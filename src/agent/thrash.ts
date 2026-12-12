@@ -125,7 +125,12 @@ export class Thrash {
   }
 }
 
-export const THRASH_NOTE = (t: { files: string[]; rewrites: number; checks: number; best: Best }, restored: boolean, tail: string) =>
+/** refused: why the near-miss could not be put back, so the model knows the repository does not hold it. */
+export const THRASH_NOTE = (t: { files: string[]; rewrites: number; checks: number; best: Best }, restored: boolean, tail: string, refused?: string | null) =>
   `Note from the harness: since turn ${t.best.turn} you have rewritten ${t.files.join(', ')} ${t.rewrites} times and run the check ${t.checks} times, and no version got closer than the one you had at turn ${t.best.turn} (${describeRun(t.best.output)}). Starting over again will not converge.` +
-  (restored ? ` That version is back in the repository.` : ` The repository already holds that version.`) +
+  (restored
+    ? ` That version is back in the repository.`
+    : refused
+      ? ` It could not be put back (${refused}): the repository holds your latest version, not that one. Read the file before you edit it.`
+      : ` The repository already holds that version.`) +
   ` For the next ${THRASH.blockTurns} turns whole-file writes of ${t.files.join(', ')} are refused: keep that design and fix it with small edits. Read the file first, then fix the first error below.\n${tail}`;

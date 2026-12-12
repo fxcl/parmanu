@@ -40,6 +40,18 @@ describe('Dialog', () => {
     expect(text.some((l) => l.includes('› 2) beta'))).toBe(true);
     expect(text.some((l) => l.includes('  1) alpha'))).toBe(true);
   });
+
+  test("escapes in a title, a body or an option are not written; the choice is the option as it was given", () => {
+    const { result, d } = run({ title: 'Allow\x1b[2J this?', body: 'run\x1b]52;c;z\x07 rm', options: ['Yes\x1b[31m', 'No'] }, '\r');
+    const raw = d.render(40).join('\n');
+    const text = d.render(40).map(stripAnsi).join('\n');
+    expect(text).toContain('Allow this?');
+    expect(text).toContain('run rm');
+    expect(text).toContain('1) Yes');
+    expect(raw).not.toContain('\x1b]');
+    expect(raw).not.toContain('\x1b[2J');
+    expect(result?.choice).toBe('Yes\x1b[31m');
+  });
 });
 
 describe('TuiAsker', () => {
@@ -109,6 +121,23 @@ describe('filtering picker', () => {
     expect(d.render(40).join('\n')).toContain('no match');
     d.handle({ name: 'enter' });
     expect(got).toBeUndefined();
+  });
+
+  test('given a height, a window of the options around the selected one is drawn and the filter line counts them', () => {
+    const options = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+    const d = new Dialog({ title: 'Find', options, filter: true }, () => {});
+    expect(d.render(60).length).toBeGreaterThan(30);
+    d.handle(keyOf('line'));
+    const first = d.render(60, 12);
+    expect(first.length).toBeLessThanOrEqual(12);
+    expect(first.map((l) => stripAnsi(l)).some((l) => l.includes('1) line 1'))).toBe(true);
+    expect(first.map((l) => stripAnsi(l)).join('\n')).not.toContain('line 30');
+    expect(first.map((l) => stripAnsi(l)).join('\n')).toContain('filter: line  1/30');
+    for (let i = 0; i < 29; i++) d.handle({ name: 'down' });
+    const last = d.render(60, 12).map((l) => stripAnsi(l)).join('\n');
+    expect(last).toContain('30) line 30');
+    expect(last).toContain('30/30');
+    expect(last).not.toContain('1) line 1');
   });
 });
 

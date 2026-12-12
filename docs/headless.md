@@ -28,6 +28,10 @@ Plain `-p` is the agent run it has always been. Any of these flags runs the mess
 parentheses stay. Nobody can answer a permission question in `-p`, so a tool that would ask is refused: allow it with
 `--allowedTools` or `--permission-mode`.
 
+Text printed to a terminal (`--output-format text`, notes on stderr) is cleaned of escape sequences, so nothing the
+model, a tool or a server wrote can move the cursor, clear the screen or set the clipboard. A pipe or a file gets the
+text exactly as it was written.
+
 The result object:
 
 ```json

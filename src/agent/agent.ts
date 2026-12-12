@@ -9,7 +9,7 @@ import { keywordsOf, loadRules, selectRuleSections } from '../context/files';
 import type { ToolHooks } from '../ext/types';
 import type { RunResult, RunStatus } from '../foreman/shared';
 import { changedFiles, fileAtRef, git, isRepo, revertFiles, snapshotBaseline } from '../git/git';
-import { InfraError } from '../llm/client';
+import { ContextOverflowError, InfraError } from '../llm/client';
 import { Interrupted } from '../llm/abortable';
 import type { Ledger } from '../ledger/ledger';
 import type { Profile } from '../llm/profiles';
@@ -161,6 +161,8 @@ interface State {
   idle: number;
   nudged: boolean;
   finishRejected: boolean;
+  /** The server turned a prompt away as too long and the conversation was compacted for it. Once a run. */
+  overflowed: boolean;
   ratchet: RatchetEntry[];
   ratchetWarned: boolean;
   deep: boolean;
@@ -277,6 +279,7 @@ function newState(deps: AgentDeps, session: Session, task: string, base: string)
     idle: 0,
     nudged: false,
     finishRejected: false,
+    overflowed: false,
     ratchet: [],
     ratchetWarned: false,
     deep: true,
@@ -446,6 +449,11 @@ async function guarded(a: State): Promise<RunResult> {
     }
     if (e instanceof InfraError) {
       a.deps.ledger.append('infra_error', { message: e.message });
+      if (e instanceof ContextOverflowError) {
+        // Resuming would send the same prompt; only a smaller conversation or a larger window can help.
+        const hint = a.overflowed ? 'It still does not fit after compacting' : 'The conversation does not fit the window the server serves';
+        return result(a, 'infra_error', false, `${e.message}. ${hint}: give the server a larger context, or set ANU_CTX to the size it really serves. The session is saved; resume it with: anu resume`);
+      }
       return result(a, 'infra_error', false, `${e.message}. The session is saved; resume it with: anu resume`);
     }
     throw e;
@@ -517,12 +525,16 @@ function thrashNote(a: State): string | null {
   if (a.green || !a.thrash.due(a.turn)) return null;
   const t = a.thrash.fire(a.turn);
   const { root } = a.deps;
-  const restored = !atCheckpoint(root, a.base, t.best.cp);
-  if (restored) restoreCheckpoint(root, a.base, t.best.cp);
-  a.lastCheck = { code: 1, output: t.best.output, diff: diffNow(a) };
+  let restored = !atCheckpoint(root, a.base, t.best.cp);
+  // The tree may no longer let it (a directory where a file was): the model is then told what it really holds.
+  const refused = restored ? restoreCheckpoint(root, a.base, t.best.cp) : null;
+  restored = restored && refused === null;
+  // Only when the tree holds that version again does its check result describe the tree; otherwise the last run's
+  // result stays, and the model is shown the failure the tree really gives.
+  if (!refused) a.lastCheck = { code: 1, output: t.best.output, diff: diffNow(a) };
   a.deep = true;
-  a.deps.ledger.append('thrash', { turn: a.turn, files: t.files, rewrites: t.rewrites, checks: t.checks, bestTurn: t.best.turn, restored });
-  return THRASH_NOTE(t, restored, tail(t.best.output, 1500));
+  a.deps.ledger.append('thrash', { turn: a.turn, files: t.files, rewrites: t.rewrites, checks: t.checks, bestTurn: t.best.turn, restored, ...(refused ? { refused } : {}) });
+  return THRASH_NOTE(t, restored, tail(t.best.output, 1500), refused);
 }
 
 async function adoptBest(a: State): Promise<string | null> {
@@ -803,7 +815,7 @@ function harnessFacts(a: State): string {
     .join('\n');
 }
 
-async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'manual', focus?: string): Promise<void> {
+async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'manual' | 'overflow', focus?: string): Promise<void> {
   const { session, budget, deps } = a;
   await deps.beforeCompact?.(reason === 'manual' ? 'manual' : 'auto', focus);
   const before = session.tokens();
@@ -823,7 +835,9 @@ async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'manual', 
 The user asks the note to focus on: ${focus}` : COMPACT_REQUEST }], tools: schemasFor(deps), maxTokens: 3000, think: false });
     note = r.content.trim();
   } catch (e) {
-    if (e instanceof InfraError) throw e;
+    // The note is a nicety; the conversation is what has to shrink. When the server's window is smaller than the
+    // estimate, even the request for the note does not fit: the conversation is cut down without it.
+    if (e instanceof InfraError && !(e instanceof ContextOverflowError)) throw e;
   }
   if (!note) note = '(No handover note was written; rely on the facts below and re-read the files you need.)';
   const keep = lastTurn(session.messages);
@@ -875,11 +889,12 @@ async function loopPass(a: State): Promise<void> {
   const best = a.thrash.best;
   const worse = Boolean(best && a.lastCheck && a.lastCheck.code !== 0 && a.thrash.last < best.score && !atCheckpoint(root, a.base, best.cp));
   let restored = false;
+  let refused: string | null = null;
   if (looper.restoreDue(worse) && best) {
-    restoreCheckpoint(root, a.base, best.cp);
-    a.lastCheck = { code: 1, output: best.output, diff: diffNow(a) };
-    restored = true;
-    deps.ledger.append('loop_restore', { turn: a.turn, bestTurn: best.turn, score: best.score, last: a.thrash.last });
+    refused = restoreCheckpoint(root, a.base, best.cp);
+    restored = refused === null;
+    if (restored) a.lastCheck = { code: 1, output: best.output, diff: diffNow(a) };
+    deps.ledger.append('loop_restore', { turn: a.turn, bestTurn: best.turn, score: best.score, last: a.thrash.last, ...(refused ? { refused } : {}) });
   }
 
   const files = changedFiles(root, a.base).map((f) => ({ path: f, content: readIn(root)(f) }));
@@ -920,10 +935,12 @@ async function restartPass(a: State): Promise<void> {
     writeFileSync(abs, content);
   }
   const best = a.thrash.best;
-  const restored = Boolean(best && !atCheckpoint(root, a.base, best.cp));
+  let restored = Boolean(best && !atCheckpoint(root, a.base, best.cp));
+  let refused: string | null = null;
   if (restored && best) {
-    restoreCheckpoint(root, a.base, best.cp);
-    a.lastCheck = { code: 1, output: best.output, diff: diffNow(a) };
+    refused = restoreCheckpoint(root, a.base, best.cp);
+    restored = refused === null;
+    if (restored) a.lastCheck = { code: 1, output: best.output, diff: diffNow(a) };
   }
   // The diff from the restored code to the stalled files; git diff --no-index works on any two paths.
   const attempt: string[] = [];
@@ -954,7 +971,7 @@ async function restartPass(a: State): Promise<void> {
   a.progress = { score: a.progress.score, turn: a.turn };
   a.checkTurn = a.turn;
   a.fixTurn = a.turn;
-  deps.ledger.append('restart', { n: r.count, turn: a.turn, tokensBefore: before, after: session.tokens(), restored, attemptChars: attempt.join('').length });
+  deps.ledger.append('restart', { n: r.count, turn: a.turn, tokensBefore: before, after: session.tokens(), restored, attemptChars: attempt.join('').length, ...(refused ? { refused } : {}) });
 }
 
 /** Tracked files at the base whose path looks like a test, smallest first, up to `chars`. */
@@ -1081,17 +1098,23 @@ async function end(a: State, summary: string, why: 'finish' | 'idle' | 'limit' |
     verified = run.code === 0;
     if (!verified && a.green) {
       // The tree moved away from the last passing state; that state is the better answer.
-      restoreCheckpoint(root, a.base, a.green);
-      a.deps.ledger.append('restored_green', { turn: a.turn, greenTurn: a.greenTurn });
-      verified = (await runCheck(a)).code === 0;
-      summary = `${summary}\n(Restored the last state where the check passed, from turn ${a.greenTurn}.)`;
+      const refused = restoreCheckpoint(root, a.base, a.green);
+      a.deps.ledger.append('restored_green', { turn: a.turn, greenTurn: a.greenTurn, ...(refused ? { refused } : {}) });
+      if (refused) summary = `${summary}\n(The last state where the check passed, from turn ${a.greenTurn}, was not put back: ${refused}.)`;
+      else {
+        verified = (await runCheck(a)).code === 0;
+        summary = `${summary}\n(Restored the last state where the check passed, from turn ${a.greenTurn}.)`;
+      }
     } else if (!verified && why === 'limit' && a.handin && !atCheckpoint(root, a.base, a.handin.cp) && closer(1, a.handin.output, { score: closeness(run.code, run.output), output: run.output })) {
       // Out of time or turns on a worse version than one the run already had: that one is the better answer.
       const h = a.handin;
-      restoreCheckpoint(root, a.base, h.cp);
-      a.deps.ledger.append('handin_best', { turn: a.turn, bestTurn: h.turn, score: h.score, last: closeness(run.code, run.output) });
-      verified = (await runCheck(a)).code === 0;
-      summary = `${summary}\n(Handed in the closest version, from turn ${h.turn}: ${describeRun(h.output)}.)`;
+      const refused = restoreCheckpoint(root, a.base, h.cp);
+      a.deps.ledger.append('handin_best', { turn: a.turn, bestTurn: h.turn, score: h.score, last: closeness(run.code, run.output), ...(refused ? { refused } : {}) });
+      if (refused) summary = `${summary}\n(The closest version, from turn ${h.turn}, was not put back: ${refused}.)`;
+      else {
+        verified = (await runCheck(a)).code === 0;
+        summary = `${summary}\n(Handed in the closest version, from turn ${h.turn}: ${describeRun(h.output)}.)`;
+      }
     }
   }
   // The project's own tests outrank the model's check when the project has them.
@@ -1183,6 +1206,14 @@ async function loop(a: State): Promise<RunResult> {
       // A reply that ran out the clock is the time limit, not a broken server: end normally, so the race can still win
       // and the last green state is restored.
       if (e instanceof InfraError && Date.now() >= a.deadline) return end(a, 'Stopped: out of time.', 'limit');
+      // The server's window is smaller than parmanu measured, or one step outgrew it: once, the conversation is
+      // compacted whatever the token estimates say, and the same turn is sent again.
+      if (e instanceof ContextOverflowError && !a.overflowed) {
+        a.overflowed = true;
+        a.turn--;
+        await compact(a, 'overflow');
+        continue;
+      }
       throw e;
     }
     if (!r) {

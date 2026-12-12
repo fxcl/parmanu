@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { AnthropicClient } from '../../src/llm/anthropic';
+import { ContextOverflowError } from '../../src/llm/client';
 import type { Message } from '../../src/llm/types';
 
 type Reply = { status?: number; headers?: Record<string, string>; body?: unknown; sse?: unknown[] };
@@ -160,6 +161,36 @@ describe('AnthropicClient', () => {
     const err = await client().chat({ messages: [{ role: 'user', content: 'x' }] }).then(() => '', (e: Error) => e.message);
     expect(err).toContain('HTTP 400');
     expect(err).not.toContain('sk-test-123');
+  });
+
+  test('the error of a rejected request never repeats the server\'s own text, and a prompt too long is told apart', async () => {
+    queue.push({ status: 400, body: { error: { message: 'the model does not support that' } } });
+    const err = await client().chat({ messages: [{ role: 'user', content: 'x' }] }).then(() => '', (e: Error) => e.message);
+    expect(err).toContain('HTTP 400');
+    expect(err).not.toContain('the model does not support that');
+
+    queue.push({ status: 400, body: { error: { type: 'invalid_request_error', message: 'prompt is too long: 250000 tokens > 200000 maximum' } } });
+    const over = await client().chat({ messages: [{ role: 'user', content: 'x' }] }).then(
+      () => new Error('no error'),
+      (e: Error) => e,
+    );
+    expect(over).toBeInstanceOf(ContextOverflowError);
+    expect(over.message).toContain('the context no longer fits');
+    expect(over.message).not.toContain('250000');
+  });
+
+  test('a stream that ends without its stop marker is an error, not a half answer', async () => {
+    queue.push({
+      sse: [
+        { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 0 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'half' } },
+      ],
+    });
+    const c = client();
+    c.onDelta = () => {};
+    const err = await c.chat({ messages: [{ role: 'user', content: 'x' }] }).then(() => '', (e: Error) => e.message);
+    expect(err).toContain('cut off before it finished');
   });
 
   test('a user message with images is sent as a text block and base64 image blocks', async () => {

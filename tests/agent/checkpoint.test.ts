@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atCheckpoint, restoreCheckpoint, takeCheckpoint } from '../../src/agent/checkpoint';
 import { snapshotBaseline } from '../../src/git/git';
@@ -26,6 +27,121 @@ describe('checkpoint', () => {
     expect(readFileSync(join(root, 'new.txt'), 'utf8')).toBe('n1\n');
     expect(existsSync(join(root, 'later.txt'))).toBe(false);
     expect(atCheckpoint(root, base, cp)).toBe(true);
+  });
+
+  test('a file that is not UTF-8 is kept as its bytes and comes back byte for byte; old checkpoints still restore', () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x80]);
+    const root = makeRepo({ 'a.txt': 'a0\n' });
+    const base = snapshotBaseline(root);
+    writeFileSync(join(root, 'logo.png'), png);
+    const cp = takeCheckpoint(root, base);
+    expect(cp.binary).toEqual({ 'logo.png': png.toString('base64') });
+    expect(cp.files).toEqual({});
+    writeFileSync(join(root, 'logo.png'), 'changed');
+    expect(atCheckpoint(root, base, cp)).toBe(false);
+    expect(restoreCheckpoint(root, base, cp)).toBeNull();
+    expect(readFileSync(join(root, 'logo.png'))).toEqual(png);
+    expect(atCheckpoint(root, base, cp)).toBe(true);
+    // Written before binary files were kept: text only, no `binary`.
+    writeFileSync(join(root, 'a.txt'), 'a1\n');
+    expect(restoreCheckpoint(root, base, { files: { 'a.txt': 'old\n' }, diff: '' })).toBeNull();
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('old\n');
+  });
+
+  test('a directory where a changed file was is not read; the checkpoint says the file is gone', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n' });
+    const base = snapshotBaseline(root);
+    rmSync(join(root, 'a.txt'));
+    mkdirSync(join(root, 'a.txt'));
+    const cp = takeCheckpoint(root, base);
+    expect(cp.files['a.txt']).toBeNull();
+    expect(atCheckpoint(root, base, cp)).toBe(true);
+  });
+
+  test('nothing is written when a file to put back is a directory now; the reason names it', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n', 'b.txt': 'b0\n' });
+    const base = snapshotBaseline(root);
+    writeFileSync(join(root, 'a.txt'), 'a1\n');
+    writeFileSync(join(root, 'b.txt'), 'b1\n');
+    const cp = takeCheckpoint(root, base);
+    writeFileSync(join(root, 'a.txt'), 'a2\n');
+    writeFileSync(join(root, 'later.txt'), 'later\n');
+    rmSync(join(root, 'b.txt'));
+    mkdirSync(join(root, 'b.txt'));
+    expect(restoreCheckpoint(root, base, cp)).toBe('b.txt: it is a directory now');
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a2\n');
+    expect(existsSync(join(root, 'later.txt'))).toBe(true);
+    rmdirSync(join(root, 'b.txt'));
+    writeFileSync(join(root, 'b.txt'), 'b2\n');
+    expect(restoreCheckpoint(root, base, cp)).toBeNull();
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a1\n');
+    expect(readFileSync(join(root, 'b.txt'), 'utf8')).toBe('b1\n');
+    expect(existsSync(join(root, 'later.txt'))).toBe(false);
+  });
+
+  test('a path behind a symbolic link, outside the project, inside .git or over a damaged checkpoint is refused', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n' });
+    const base = snapshotBaseline(root);
+    mkdirSync(join(root, 'dir'));
+    writeFileSync(join(root, 'dir', 'f.txt'), 'f1\n');
+    const cp = takeCheckpoint(root, base);
+    rmSync(join(root, 'dir', 'f.txt'));
+    rmdirSync(join(root, 'dir'));
+    const outside = mkdtempSync(join(tmpdir(), 'parmanu-outside-'));
+    symlinkSync(outside, join(root, 'dir'));
+    expect(restoreCheckpoint(root, base, cp)).toBe('dir/f.txt: dir is a symbolic link now');
+    expect(existsSync(join(outside, 'f.txt'))).toBe(false);
+    // On their own, apart from dir/f.txt (whose dir is a symbolic link until further down).
+    const alone = (files: Record<string, string | null>) => ({ files, binary: cp.binary, diff: '' });
+    expect(restoreCheckpoint(root, base, alone({ '../outside.txt': 'x' }))).toBe('../outside.txt: the path leaves the project');
+    expect(restoreCheckpoint(root, base, alone({ '.git/hooks/pre-commit': 'x' }))).toBe('.git/hooks/pre-commit: inside .git');
+    expect(restoreCheckpoint(root, base, alone({ 'a.txt/b.txt': 'x' }))).toBe('a.txt/b.txt: a.txt is a file now, not a directory');
+    expect(restoreCheckpoint(root, base, alone({ 'a.txt': 5 as unknown as string }))).toBe('the checkpoint is damaged');
+    expect(restoreCheckpoint(root, base, alone({ 'a.txt': 'a1\n', '../x': null }))).toBe('../x: the path leaves the project');
+    expect(restoreCheckpoint(root, 'HEAD', cp)).toBe('the checkpoint does not name a commit');
+    // Writing over a path that is a symbolic link now would write wherever it points.
+    rmSync(join(root, 'dir'));
+    rmSync(join(root, 'a.txt'));
+    writeFileSync(join(outside, 'target.txt'), 'keep\n');
+    symlinkSync(join(outside, 'target.txt'), join(root, 'a.txt'));
+    expect(restoreCheckpoint(root, base, alone({ 'a.txt': 'new\n' }))).toBe('a.txt: it is a symbolic link now');
+    expect(readFileSync(join(outside, 'target.txt'), 'utf8')).toBe('keep\n');
+    // Removing one only removes the link.
+    symlinkSync(join(outside, 'target.txt'), join(root, 'link'));
+    expect(restoreCheckpoint(root, base, { files: {}, diff: '' })).toBeNull();
+    expect(existsSync(join(root, 'link'))).toBe(false);
+    expect(readFileSync(join(outside, 'target.txt'), 'utf8')).toBe('keep\n');
+  });
+
+  test('.git by any spelling is off limits, and so is any path that is not a plain relative one', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n' });
+    const base = snapshotBaseline(root);
+    const config = readFileSync(join(root, '.git', 'config'), 'utf8');
+    const hooks = readdirSync(join(root, '.git', 'hooks')).sort();
+    const put = (path: string) => restoreCheckpoint(root, base, { files: { [path]: 'pwned\n' }, diff: '' });
+    expect(put('./.git/config')).toBe('./.git/config: inside .git');
+    expect(put('.GIT/hooks/pre-commit')).toBe('.GIT/hooks/pre-commit: inside .git');
+    expect(put('.git\\config')).toBe('.git\\config: inside .git');
+    expect(put('a\\.git\\config')).toBe('a\\.git\\config: inside .git');
+    expect(put('a//b.txt')).toBe('a//b.txt: the path is not a plain one');
+    expect(put('./a.txt')).toBe('./a.txt: the path is not a plain one');
+    expect(put('/etc/passwd')).toBe('/etc/passwd: the path leaves the project');
+    expect(put('a/../../outside.txt')).toBe('a/../../outside.txt: the path leaves the project');
+    expect(put('a\nb.txt')).toBe('the checkpoint is damaged');
+    expect(restoreCheckpoint(root, base, { files: { 'a.txt': 'pwned\n' }, binary: { 'b\n.png': 'AAAA' }, diff: '' })).toBe('the checkpoint is damaged');
+    expect(readFileSync(join(root, '.git', 'config'), 'utf8')).toBe(config);
+    expect(readdirSync(join(root, '.git', 'hooks')).sort()).toEqual(hooks);
+    expect(existsSync(join(root, 'outside.txt'))).toBe(false);
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a0\n');
+  });
+
+  test('a checkpoint whose commit the repository no longer has puts nothing back, and removes nothing', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n' });
+    writeFileSync(join(root, 'untracked.txt'), 'keep\n');
+    expect(restoreCheckpoint(root, 'a'.repeat(40), { files: {}, diff: '' })).toBe('the checkpoint names a commit the repository no longer has');
+    expect(readFileSync(join(root, 'untracked.txt'), 'utf8')).toBe('keep\n');
+    expect(restoreCheckpoint(root, 'a'.repeat(64), { files: { 'a.txt': null }, diff: '' })).toBe('the checkpoint names a commit the repository no longer has');
+    expect(existsSync(join(root, 'a.txt'))).toBe(true);
   });
 });
 

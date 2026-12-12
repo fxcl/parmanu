@@ -16,6 +16,8 @@ export const ACTIONS: Readonly<Record<string, { keys: string[]; help: string }>>
   'parmanu.followUp': { keys: ['alt+enter'], help: 'while a turn runs: send the message after it ends' },
   'parmanu.editor.external': { keys: ['ctrl+g'], help: 'edit the message in $VISUAL or $EDITOR' },
   'parmanu.copy': { keys: ['ctrl+x'], help: 'copy the last answer' },
+  'parmanu.find': { keys: ['ctrl+f'], help: 'find a line of the conversation; Enter shows it' },
+  'parmanu.history.search': { keys: ['ctrl+r'], help: 'search the messages sent before; Enter puts one in the box' },
   'parmanu.image.paste': { keys: ['alt+v'], help: 'attach the image on the clipboard to the next message' },
   'parmanu.scroll.pageUp': { keys: ['pageup'], help: 'scroll up a page' },
   'parmanu.scroll.pageDown': { keys: ['pagedown'], help: 'scroll down a page' },

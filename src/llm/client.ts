@@ -1,9 +1,42 @@
+import { isContextOverflow } from './errors';
 import type { Profile } from './profiles';
-import { type Delta, readStream } from './stream';
+import { type Delta, readStream, StreamError } from './stream';
 import { parseToolCallsFromText } from './toolparse';
 import type { ChatRequest, ChatResult, LLM, Message, ToolCall, ToolSchema } from './types';
 
 export class InfraError extends Error {}
+
+/** The server says the prompt no longer fits the model's context window, so sending the same prompt again cannot help. */
+export class ContextOverflowError extends InfraError {}
+
+const LOOPBACK = /^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[?::1\]?|0\.0\.0\.0)([/:]|$)/i;
+
+/** The base URL as it may appear in an error message: without the user info or query, where a key can hide. */
+function shownUrl(baseUrl: string): string {
+  return baseUrl.replace(/\/\/[^/]*@/, '//').replace(/[?#].*$/, '');
+}
+
+/**
+ * A network failure in words. Bun reports a refused connection as a plain Error, so the name alone tells the reader
+ * nothing; on this machine a refusal means that no model server was started at that address.
+ */
+function networkFailure(e: { name?: string; code?: unknown }, baseUrl: string): string {
+  // A DOMException's code is a legacy number (23 for a timeout), so only a string code is worth showing.
+  const code = typeof e.code === 'string' ? e.code : undefined;
+  if (code === 'ConnectionRefused' && LOOPBACK.test(baseUrl)) {
+    return `nothing is listening at ${shownUrl(baseUrl)} (the connection was refused); start the model server there or check --base-url`;
+  }
+  return code ?? e.name ?? 'network error';
+}
+
+/** The start of a failed response's body. It is read to classify the failure and never quoted: error messages reach the model. */
+async function bodyStart(res: Response): Promise<string> {
+  try {
+    return (await res.text()).slice(0, 4096);
+  } catch {
+    return '';
+  }
+}
 
 export interface ClientOptions {
   baseUrl: string;
@@ -61,6 +94,8 @@ export class OpenAIClient implements LLM {
   private maxOut: number;
   /** Each piece of a reply as it arrives (chat). When set, requests stream; the result is the same either way. */
   onDelta?: (d: Delta) => void;
+  /** Dropped for the rest of the run once a server rejects stream_options: an older server fails the request instead of ignoring it. */
+  private streamOptions = true;
 
   constructor(private o: ClientOptions) {
     this.maxOut = o.profile.maxOutput;
@@ -154,15 +189,38 @@ export class OpenAIClient implements LLM {
         const res = await f(url, {
           method: 'POST',
           headers: { 'content-type': 'application/json', ...this.o.headers, ...(this.o.apiKey ? { authorization: `Bearer ${this.o.apiKey}` } : {}) },
-          body: JSON.stringify(this.onDelta ? { ...body, stream: true, stream_options: { include_usage: true } } : body),
+          body: JSON.stringify(this.onDelta ? { ...body, stream: true, ...(this.streamOptions ? { stream_options: { include_usage: true } } : {}) } : body),
           signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(limit)]) : AbortSignal.timeout(limit),
         });
         if (res.ok) return this.onDelta ? await readStream(res, this.onDelta) : await res.json();
+        // The body is read only to tell the failures apart; an unreadable one still reports the status.
+        const detail = res.status === 413 ? '' : await bodyStart(res);
+        if (res.status === 413 || isContextOverflow(detail, res.status)) {
+          // Resending cannot make the prompt fit, so this is not retried whatever the status.
+          throw new ContextOverflowError(`LLM request rejected: the context no longer fits the model's window (HTTP ${res.status})`);
+        }
+        if (this.onDelta && res.status === 400 && this.streamOptions && detail.includes('stream_options')) {
+          // An older server fails the whole request over a field it does not know instead of ignoring it. Sent again at
+          // once without it: that request is the first real one, not a retry, so it takes no backoff and no attempt.
+          this.streamOptions = false;
+          attempt--;
+          attempts--;
+          continue;
+        }
         lastErr = `HTTP ${res.status}`;
-        if (res.status < 500 && res.status !== 408 && res.status !== 429) throw new InfraError(`LLM request rejected: ${lastErr}`);
+        if (res.status < 500 && res.status !== 408 && res.status !== 429) {
+          // The usual causes are a base URL without /v1 or a model the server does not have loaded.
+          const rejected =
+            res.status === 404
+              ? `${shownUrl(this.o.baseUrl)} has no chat/completions endpoint or does not serve the model ${this.o.profile.model}; check --base-url (it usually ends in /v1) and the model name`
+              : lastErr;
+          throw new InfraError(`LLM request rejected: ${rejected}`);
+        }
       } catch (e) {
+        if (e instanceof StreamError && e.overflow) throw new ContextOverflowError(`LLM request rejected: ${e.message} (reported mid-stream)`);
         if (e instanceof InfraError) throw e;
-        lastErr = (e as Error).name || 'network error';
+        // A failure inside the stream is already put into words; a network error is only a name and a code.
+        lastErr = e instanceof StreamError ? e.message : networkFailure(e as Error, this.o.baseUrl);
         // The caller sized the limit to the time it has left; the same request would only run that time out again.
         if (timeoutMs !== undefined && lastErr === 'TimeoutError') break;
       }

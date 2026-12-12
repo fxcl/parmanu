@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { InfraError, OpenAIClient } from '../../src/llm/client';
+import { ContextOverflowError, InfraError, OpenAIClient } from '../../src/llm/client';
 import { profileFor } from '../../src/llm/profiles';
 import type { ToolSchema } from '../../src/llm/types';
 
@@ -229,6 +229,83 @@ describe('OpenAIClient', () => {
         { role: 'assistant', content: 'a cat' },
         { role: 'user', content: 'thanks' },
       ]);
+    }
+  });
+});
+
+describe('OpenAIClient failure messages', () => {
+  // Bun reports a refused connection as a plain Error whose only useful property is the code.
+  const refuse = () =>
+    (async () => {
+      throw Object.assign(new Error('Connection refused'), { code: 'ConnectionRefused' });
+    }) as unknown as typeof fetch;
+  const hi = { messages: [{ role: 'user' as const, content: 'hi' }] };
+
+  test('a refused connection to an address on this machine says that nothing is listening there', async () => {
+    for (const baseUrl of ['http://localhost:8080/v1', 'http://127.0.0.1:8080/v1', 'http://[::1]:8080/v1', 'http://0.0.0.0:8080/v1']) {
+      const c = new OpenAIClient({ baseUrl, profile: profileFor('qwen3.5-9b'), backoffMs: 1, fetchFn: refuse() });
+      const err = await c.chat(hi).catch((e) => e);
+      expect(err).toBeInstanceOf(InfraError);
+      expect(String(err.message)).toContain(`nothing is listening at ${baseUrl}`);
+      expect(String(err.message)).toContain('--base-url');
+    }
+  });
+
+  test('a key carried in the base URL is not repeated in the message', async () => {
+    const c = new OpenAIClient({ baseUrl: 'http://localhost:8080/v1?api-key=sekrit', profile: profileFor('qwen3.5-9b'), backoffMs: 1, fetchFn: refuse() });
+    const err = await c.chat(hi).catch((e) => e);
+    expect(String(err.message)).toContain('nothing is listening at http://localhost:8080/v1');
+    expect(String(err.message)).not.toContain('sekrit');
+  });
+
+  test('a refused connection elsewhere does not say that nothing is listening on this machine', async () => {
+    const c = new OpenAIClient({ baseUrl: 'http://models.example:8080/v1', profile: profileFor('qwen3.5-9b'), backoffMs: 1, fetchFn: refuse() });
+    const err = await c.chat(hi).catch((e) => e);
+    expect(String(err.message)).toContain('ConnectionRefused');
+    expect(String(err.message)).not.toContain('nothing is listening');
+  });
+
+  test('404 names the address and the model and points at --base-url', async () => {
+    const seen: Seen[] = [];
+    const profile = profileFor('qwen3.5-9b');
+    const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile, backoffMs: 1, fetchFn: fakeFetch([{ status: 404 }, ok({ content: 'never' })], seen) });
+    const err = await c.chat(hi).catch((e) => e);
+    expect(err).toBeInstanceOf(InfraError);
+    expect(String(err.message)).toContain('http://x/v1 has no chat/completions endpoint');
+    expect(String(err.message)).toContain(`does not serve the model ${profile.model}`);
+    expect(String(err.message)).toContain('--base-url');
+    expect(seen.length).toBe(1);
+  });
+});
+
+describe('OpenAIClient context overflow', () => {
+  const hi = { messages: [{ role: 'user' as const, content: 'hi' }] };
+
+  test('an over-long prompt is rejected as ContextOverflowError and is not sent again, whatever the status', async () => {
+    // llama.cpp answers 400 with the reason in the message; OpenAI-style servers use the code; some proxies answer 413.
+    for (const rejected of [
+      { status: 400, body: { error: { code: 400, message: 'the request exceeds the available context size, try increasing it', type: 'exceeded_context_size' } } },
+      { status: 500, body: { error: { code: 'context_length_exceeded', message: 'internal failure' } } },
+      { status: 413, body: {} },
+    ]) {
+      const seen: Seen[] = [];
+      const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('qwen3.5-9b'), backoffMs: 1, fetchFn: fakeFetch([rejected, ok({ content: 'never' })], seen) });
+      const err = await c.chat(hi).catch((e) => e);
+      expect(err).toBeInstanceOf(ContextOverflowError);
+      expect(String(err.message)).toBe(`LLM request rejected: the context no longer fits the model's window (HTTP ${rejected.status})`);
+      expect(seen.length).toBe(1);
+    }
+  });
+
+  test('a rate limit is not an overflow and is retried as before', async () => {
+    for (const limited of [
+      { status: 429, body: { error: { code: 'rate_limit_exceeded', message: 'Rate limit reached for requests' } } },
+      { status: 503, body: { error: { message: 'too many requests; the context window is full' } } },
+    ]) {
+      const seen: Seen[] = [];
+      const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('qwen3.5-9b'), backoffMs: 1, fetchFn: fakeFetch([limited, ok({ content: 'later' })], seen) });
+      expect((await c.chat(hi)).content).toBe('later');
+      expect(seen.length).toBe(2);
     }
   });
 });

@@ -1,6 +1,7 @@
 import type { LedgerRecord } from '../ledger/ledger';
 import { formatProgress } from '../progress';
 import type { ChatEvent } from '../runtime/chat';
+import { Cleaner, clean } from './clean';
 import { renderMarkdown } from './markdown';
 import { bold, fail, highlight, italic, muted, pass } from './style';
 import { truncate, wrap } from './width';
@@ -63,33 +64,38 @@ export class Transcript {
   /** Ctrl-O: show thinking and tool output in full. */
   expanded = false;
   private lastAnswer = '';
+  /** What the model streams: each piece cleaned on arrival, an escape cut between two pieces held until it is whole. */
+  private streams = { reasoning: new Cleaner(), content: new Cleaner(), args: new Cleaner() };
 
   /** Applies one event; returns false when nothing visible changed. */
   apply(e: ChatEvent): boolean {
     switch (e.t) {
       case 'user':
-        this.entries.push({ k: 'user', text: e.text });
+        this.entries.push({ k: 'user', text: clean(e.text) });
         return true;
       case 'delta': {
-        if (e.reasoning) this.live('thinking').text += e.reasoning;
-        if (e.content) this.live('assistant').text += e.content;
+        if (e.reasoning) this.live('thinking').text += this.streams.reasoning.push(e.reasoning);
+        if (e.content) this.live('assistant').text += this.streams.content.push(e.content);
         if (e.toolArgs) {
+          const args = this.streams.args.push(e.toolArgs);
           const last = this.entries.at(-1);
-          if (last?.k === 'calling' && last.name === (e.tool ?? '')) last.args += e.toolArgs;
-          else this.entries.push({ k: 'calling', name: e.tool ?? '', args: e.toolArgs });
+          if (last?.k === 'calling' && last.name === (e.tool ?? '')) last.args += args;
+          else this.entries.push({ k: 'calling', name: clean(e.tool ?? ''), args });
         }
         return Boolean(e.reasoning || e.content || e.toolArgs);
       }
       case 'assistant': {
+        this.endStreams();
         for (const x of this.entries) if ((x.k === 'thinking' || x.k === 'assistant') && x.live) x.live = false;
         const i = this.lastLiveIdx;
-        const text = e.text.trim();
+        const raw = clean(e.text);
+        const text = raw.trim();
         const streamed = i >= 0 ? (this.entries[i] as Extract<Entry, { k: 'assistant' }>) : null;
         this.lastLiveIdx = -1;
         if (streamed) {
-          if (text) streamed.text = e.text;
+          if (text) streamed.text = raw;
           else this.entries.splice(i, 1);
-        } else if (text) this.entries.push({ k: 'assistant', text: e.text, live: false });
+        } else if (text) this.entries.push({ k: 'assistant', text: raw, live: false });
         if (text) this.lastAnswer = text;
         return true;
       }
@@ -97,7 +103,7 @@ export class Transcript {
         const r = e.r;
         if (r.t === 'tool_call') {
           this.dropCalling();
-          this.entries.push({ k: 'tool', name: String(r.name), args: r.args, ok: Boolean(r.ok), output: String(r.output ?? '') });
+          this.entries.push({ k: 'tool', name: clean(String(r.name)), args: r.args, ok: Boolean(r.ok), output: clean(String(r.output ?? '')) });
           return true;
         }
         if (SKIP.has(r.t)) return false;
@@ -107,8 +113,9 @@ export class Transcript {
         return true;
       }
       case 'done': {
+        this.endStreams();
         this.dropCalling();
-        const s = e.res.summary.trim();
+        const s = clean(e.res.summary).trim();
         if (e.res.status !== 'done') this.note(`${e.res.status}: ${s}`, 'yellow');
         else if (s && s !== this.lastAnswer) {
           this.entries.push({ k: 'assistant', text: s, live: false });
@@ -120,6 +127,7 @@ export class Transcript {
         this.note(e.text, e.tone);
         return true;
       case 'error':
+        this.endStreams();
         this.dropCalling();
         this.note(`${e.message}. The session is saved; send a message to continue.`, 'red');
         return true;
@@ -129,6 +137,11 @@ export class Transcript {
   }
 
   private lastLiveIdx = -1;
+
+  /** A reply is over: an escape sequence it cut off at its end is dropped, not held for the next reply. */
+  private endStreams(): void {
+    for (const s of Object.values(this.streams)) s.reset();
+  }
 
   /** Removes the first call still being written: its tool entry takes its place (calls run in order). */
   private dropCalling(): void {
@@ -149,7 +162,7 @@ export class Transcript {
   }
 
   note(text: string, tone: Tone = 'dim'): void {
-    this.entries.push({ k: 'note', text, tone });
+    this.entries.push({ k: 'note', text: clean(text), tone });
   }
 
   raw(lines: string[]): void {
@@ -160,18 +173,22 @@ export class Transcript {
     this.entries = [];
     this.lastAnswer = '';
     this.lastLiveIdx = -1;
+    this.endStreams();
   }
 
   /** Rebuilds the conversation from a run's ledger: what the user sent, the tools run, each turn's summary. */
   replay(records: LedgerRecord[]): void {
     this.clear();
     for (const r of records) {
-      if (r.t === 'user_message') this.entries.push({ k: 'user', text: String(r.text) });
-      else if (r.t === 'run_start' && r.mode !== 'continue') this.entries.push({ k: 'user', text: String(r.task) });
+      if (r.t === 'user_message') this.entries.push({ k: 'user', text: clean(String(r.text)) });
+      else if (r.t === 'run_start' && r.mode !== 'continue') this.entries.push({ k: 'user', text: clean(String(r.task)) });
       else if (r.t === 'tool_call') this.apply({ t: 'ledger', r });
-      else if (r.t === 'final' && String(r.summary ?? '').trim()) {
-        this.entries.push({ k: 'assistant', text: String(r.summary), live: false });
-        this.lastAnswer = String(r.summary).trim();
+      else if (r.t === 'final') {
+        const summary = clean(String(r.summary ?? ''));
+        if (summary.trim()) {
+          this.entries.push({ k: 'assistant', text: summary, live: false });
+          this.lastAnswer = summary.trim();
+        }
       }
     }
   }
@@ -207,7 +224,7 @@ export class Transcript {
         return [muted(`  ▸ thought for ${lines.length} line${lines.length === 1 ? '' : 's'} (ctrl+o to show)`)];
       }
       case 'tool': {
-        const head = truncate(`${e.ok ? pass('✓') : fail('✗')} ${bold(e.name)} ${muted(argSummary(e.args))}`, width);
+        const head = truncate(`${e.ok ? pass('✓') : fail('✗')} ${bold(e.name)} ${muted(clean(argSummary(e.args)))}`, width);
         const lines = e.output.split('\n').filter((l) => l.trim());
         if (this.expanded) {
           const shown = lines.slice(0, TOOL_LINES).map((l) => muted(truncate(`  ${l}`, width)));
@@ -218,9 +235,10 @@ export class Transcript {
       }
       case 'calling': {
         const { path, body } = partialArgs(e.args);
+        const shown = clean(body);
         const size = body.length ? ` · ${body.length} chars` : '';
-        const head = truncate(`${highlight('…')} ${bold(e.name || 'tool')} ${muted(path + size)}`, width);
-        const lines = body.split('\n').slice(-3).filter((l) => l.trim());
+        const head = truncate(`${highlight('…')} ${bold(e.name || 'tool')} ${muted(clean(path) + size)}`, width);
+        const lines = shown.split('\n').slice(-3).filter((l) => l.trim());
         return [head, ...lines.map((l) => muted(truncate(`  ${l}`, width)))];
       }
       case 'raw':

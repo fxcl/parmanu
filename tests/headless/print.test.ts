@@ -66,6 +66,11 @@ describe('runPrint', () => {
     expect(r.code).not.toBe(0);
   });
 
+  test('the text answer goes out as the model wrote it, escapes included: a pipe or a file is read by a program; a terminal is cleaned by the CLI', async () => {
+    const llm = () => new FakeLLM([say('before\x1b[2J\x1b]52;c;aGk=\x07\x1b[31mafter')]);
+    expect((await run('text', false, llm)).out).toBe('before\x1b[2J\x1b]52;c;aGk=\x07\x1b[31mafter\n');
+  });
+
   test('wireEvent renames t to type', () => {
     expect(wireEvent({ t: 'note', text: 'x' })).toEqual({ type: 'note', text: 'x' });
   });

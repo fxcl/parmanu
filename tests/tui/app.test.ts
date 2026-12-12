@@ -1,13 +1,14 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, setSystemTime, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HeadlessAsker } from '../../src/ask/asker';
 import { DEFAULT_ENV } from '../../src/config/settings';
-import type { LLM } from '../../src/llm/types';
+import type { ChatResult, LLM } from '../../src/llm/types';
 import { ChatRuntime } from '../../src/runtime/chat';
+import { HELP } from '../../src/tui/commands';
 import { App } from '../../src/tui/app';
 import type { RunStatus } from '../../src/tui/statusline';
-import { FakeLLM, say } from '../helpers/fake-llm';
+import { call, FakeLLM, say } from '../helpers/fake-llm';
 import { FakeTerminal } from '../helpers/fake-term';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 
@@ -19,7 +20,7 @@ async function until(cond: () => boolean, ms = 5000): Promise<void> {
   }
 }
 
-function setup(llm: LLM, opts: { cols?: number; rows?: number; models?: string[]; env?: Record<string, string>; runStatus?: RunStatus } = {}) {
+function setup(llm: LLM, opts: { cols?: number; rows?: number; models?: string[]; env?: Record<string, string>; runStatus?: RunStatus; history?: string[] } = {}) {
   const root = makeRepo(fixtureFiles('js-add'));
   const env = { ...DEFAULT_ENV, ANU_CTX: '32768', ANU_LIBINDEX: '0', ...opts.env };
   const rt = new ChatRuntime({
@@ -41,7 +42,7 @@ function setup(llm: LLM, opts: { cols?: number; rows?: number; models?: string[]
     env,
     baseUrl: 'http://127.0.0.1:9/v1',
     apiKey: undefined,
-    history: [],
+    history: opts.history ?? [],
     saveHistory: (t) => saved.push(t),
     listModels: async () => opts.models ?? [],
     ...(opts.runStatus ? { runStatus: opts.runStatus } : {}),
@@ -75,12 +76,141 @@ describe('App', () => {
     app.quit();
   });
 
+  test("escapes and styles in the model's reply and in a tool's arguments never reach the terminal; the text does", async () => {
+    const { app, term } = setup(
+      new FakeLLM([
+        call('read', { path: 'a.ts\x1b[2J' }),
+        say('before\x1b[2J\x1b]52;c;aGVsbG8=\x07\x1b[38;2;1;2;3mred\x1b[0m after'),
+      ]),
+    );
+    term.send('go\r');
+    await until(() => term.text().includes('a.ts') && term.text().includes('beforered after'));
+    expect(term.written).not.toContain('aGVsbG8=');
+    expect(term.written).not.toContain('\x1b[38;2;1;2;3m');
+    expect(app.lastAnswer()).toBe('beforered after');
+    app.quit();
+  });
+
+  test('a turn that ran for 30 seconds or more rings the bell when it ends; a short one and ANU_BELL=0 stay silent', async () => {
+    // The clock jumps ahead inside the reply, so waiting is counted in ticks, not with Date.now.
+    const settle = async (cond: () => boolean) => {
+      for (let i = 0; i < 400 && !cond(); i++) await Bun.sleep(5);
+    };
+    const late = () => {
+      setSystemTime(new Date(Date.now() + 31_000));
+      return say('done at last');
+    };
+    try {
+      const long = setup(new FakeLLM([late]));
+      long.term.send('go\r');
+      await settle(() => long.term.text().includes('done at last'));
+      await Bun.sleep(50);
+      expect(long.term.text()).toContain('done at last');
+      expect(long.term.written).toContain('\x07');
+      long.app.quit();
+
+      const short = setup(new FakeLLM([say('quick')]));
+      short.term.send('go\r');
+      await settle(() => short.term.text().includes('quick'));
+      await Bun.sleep(50);
+      expect(short.term.text()).toContain('quick');
+      expect(short.term.written).not.toContain('\x07');
+      short.app.quit();
+
+      const quiet = setup(new FakeLLM([late]), { env: { ANU_BELL: '0' } });
+      quiet.term.send('go\r');
+      await settle(() => quiet.term.text().includes('done at last'));
+      await Bun.sleep(50);
+      expect(quiet.term.text()).toContain('done at last');
+      expect(quiet.term.written).not.toContain('\x07');
+      quiet.app.quit();
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test('Ctrl+F finds a line of the conversation, however far it has scrolled away, and shows it', async () => {
+    const reply = ['the needle is here', ...Array.from({ length: 40 }, (_, i) => `filler ${i}`)].join('\n\n');
+    const { app, term } = setup(new FakeLLM([say(reply)]));
+    term.send('go\r');
+    await until(() => term.text().includes('filler 39'));
+    expect(term.text()).not.toContain('needle');
+    term.send('\x06');
+    await until(() => term.text().includes('Find in the conversation'));
+    term.send('needle');
+    await until(() => term.text().includes('filter: needle'));
+    term.send('\r');
+    await until(() => !term.text().includes('Find in the conversation'));
+    expect(term.text()).toContain('the needle is here');
+    app.quit();
+  });
+
+  test('Ctrl+F during a running turn still shows the line when the conversation has grown since the dialog opened', async () => {
+    const fillers = Array.from({ length: 40 }, (_, i) => `filler ${i}`);
+    const reply = (content: string): ChatResult => ({ content, toolCalls: [], parseFailures: 0, usage: { prompt: 10, completion: 5 } });
+    let release!: (r: ChatResult) => void;
+    let calls = 0;
+    // The second reply waits until the test lets it go.
+    const llm: LLM = {
+      chat: () => (++calls === 1 ? Promise.resolve(reply(['the needle is here', ...fillers].join('\n\n'))) : new Promise<ChatResult>((resolve) => (release = resolve))),
+    };
+    const { app, term, rt } = setup(llm);
+    term.send('go\r');
+    await until(() => term.text().includes('filler 39'));
+    term.send('more\r');
+    await until(() => rt.busy);
+    term.send('\x06');
+    await until(() => term.text().includes('Find in the conversation'));
+    term.send('needle');
+    await until(() => term.text().includes('filter: needle'));
+    release(reply(Array.from({ length: 30 }, (_, i) => `later ${i}`).join('\n\n')));
+    await until(() => term.text().includes('later 29'));
+    // The dialog still lists the match; the transcript above it has scrolled it away.
+    expect(term.text().split('╭─ Find')[0]).not.toContain('the needle is here');
+    term.send('\r');
+    await until(() => !term.text().includes('Find in the conversation'));
+    expect(term.text()).toContain('the needle is here');
+    app.quit();
+  });
+
+  test('Ctrl+F with nothing matching leaves the conversation where it was; Esc closes it', async () => {
+    const { app, term } = setup(new FakeLLM([say('only this')]));
+    term.send('go\r');
+    await until(() => term.text().includes('only this'));
+    term.send('\x06');
+    await until(() => term.text().includes('Find in the conversation'));
+    term.send('zzz');
+    await until(() => term.text().includes('no match'));
+    term.send('\r');
+    await Bun.sleep(50);
+    expect(term.text()).toContain('Find in the conversation');
+    term.send('\x1b');
+    await until(() => !term.text().includes('Find in the conversation'));
+    expect(term.text()).toContain('only this');
+    app.quit();
+  });
+
+  test('Ctrl+R searches the messages sent in this project, newest first, and puts the chosen one in the box', async () => {
+    const { app, term } = setup(new FakeLLM([]), { history: ['add the tests', 'fix the build\non a second line', 'add docs'] });
+    term.send('half typed');
+    term.send('\x12');
+    await until(() => term.text().includes('Messages sent before'));
+    expect(term.text()).toContain('fix the build on a second line');
+    term.send('add');
+    await until(() => term.text().includes('filter: add'));
+    term.send('\r');
+    await until(() => app.editor.value() === 'add docs');
+    expect(app.editor.value()).toBe('add docs');
+    app.quit();
+  });
+
   test('typing a slash opens the command menu; Enter on it runs the command', async () => {
     const { app, term } = setup(new FakeLLM([]));
     term.send('/he');
     await until(() => term.text().includes('/help  commands and keys'));
     term.send('\r');
-    await until(() => term.text().includes('Keys:'));
+    // The screen shows the end of the help, which is longer than the screen.
+    await until(() => term.text().includes(HELP.split('\n').at(-1)!));
     app.quit();
   });
 

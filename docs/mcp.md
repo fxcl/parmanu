@@ -48,7 +48,9 @@ notice instead. `--strict-mcp-config` reads only the `--mcp-config` files.
   `/mcp reconnect <server>` restarts a server that failed or stopped.
 
 The servers connect in the background when the chat starts. Your first message waits until they finish, so their
-tools are there. A server that fails to connect shows a notice, and the chat goes on without it.
+tools are there. A server that fails to connect shows a notice, and the chat goes on without it. A server that closes
+its output without exiting fails at once with the last line it wrote to stderr instead of waiting for the timeout,
+and so does one whose tool, resource or prompt list repeats a cursor or runs past 50 pages.
 
 ## Timeouts
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { OpenAIClient } from '../../src/llm/client';
+import { ContextOverflowError, InfraError, OpenAIClient } from '../../src/llm/client';
 import { profileFor } from '../../src/llm/profiles';
 
 const sse = (events: unknown[]) =>
@@ -58,5 +58,101 @@ describe('streaming', () => {
     const r = await c.chat({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 100 });
     expect(sent.stream).toBeUndefined();
     expect(r.content).toBe('ok');
+  });
+});
+
+const raw = (text: string) => new Response(text, { headers: { 'content-type': 'text/event-stream' } });
+
+/** A streaming client whose server answers every request through `respond`; `calls.n` counts the requests. */
+function streaming(respond: () => Response, calls: { n: number } = { n: 0 }) {
+  const c = new OpenAIClient({
+    baseUrl: 'http://x/v1',
+    profile: profileFor('fake-model'),
+    backoffMs: 1,
+    fetchFn: (async () => {
+      calls.n++;
+      return respond();
+    }) as unknown as typeof fetch,
+  });
+  c.onDelta = () => {};
+  return { c, calls };
+}
+
+const ask = (c: OpenAIClient) => c.chat({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 100 });
+
+describe('stream failures', () => {
+  test('a stream that ends with neither a finish reason nor [DONE] is reported as a reply cut off before it finished', async () => {
+    const { c, calls } = streaming(() => raw('data: {"choices":[{"delta":{"content":"abc"}}]}\n\ndata: {"choices":[{"delta":{"content":"def"}}]}\n\n'));
+    const err = await ask(c).catch((e) => e);
+    expect(err).toBeInstanceOf(InfraError);
+    expect(String(err.message)).toContain('cut off before it finished');
+    expect(String(err.message)).toContain('without a finish reason');
+    expect(calls.n).toBe(2);
+  });
+
+  test('a stream that ends on [DONE] alone or on a finish reason alone is a complete reply', async () => {
+    const endings = ['data: [DONE]\n\n', 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'];
+    for (const ending of endings) {
+      const { c } = streaming(() => raw(`data: {"choices":[{"delta":{"content":"abc"}}]}\n\n${ending}`));
+      expect((await ask(c)).content).toBe('abc');
+    }
+  });
+});
+
+describe('errors inside the stream', () => {
+  test('an overflow reported inside the stream is a ContextOverflowError and is not sent again', async () => {
+    const { c, calls } = streaming(() =>
+      raw('data: {"error":{"code":400,"message":"the request exceeds the available context size, try increasing it"}}\n\ndata: [DONE]\n\n'),
+    );
+    const err = await ask(c).catch((e) => e);
+    expect(err).toBeInstanceOf(ContextOverflowError);
+    expect(calls.n).toBe(1);
+  });
+
+  test('another error inside the stream is sent again, then reported without the server\'s text', async () => {
+    const { c, calls } = streaming(() => raw('data: {"error":{"code":500,"message":"cuda out of memory on device 0"}}\n\ndata: [DONE]\n\n'));
+    const err = await ask(c).catch((e) => e);
+    expect(err).toBeInstanceOf(InfraError);
+    expect(err).not.toBeInstanceOf(ContextOverflowError);
+    expect(String(err.message)).toContain('mid-stream');
+    expect(String(err.message)).not.toContain('cuda');
+    expect(calls.n).toBe(2);
+  });
+});
+
+describe('stream_options', () => {
+  test('a 400 that names stream_options is sent again without it, and it stays off for the client', async () => {
+    const bodies: any[] = [];
+    const fetchFn = (async (_u: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return bodies.length === 1
+        ? Response.json({ error: { message: "Unknown parameter: 'stream_options'." } }, { status: 400 })
+        : sse([{ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }]);
+    }) as unknown as typeof fetch;
+    const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('fake-model'), backoffMs: 1, fetchFn });
+    c.onDelta = () => {};
+    expect((await ask(c)).content).toBe('ok');
+    await ask(c);
+    expect(bodies.map((b) => 'stream_options' in b)).toEqual([true, false, false]);
+  });
+
+  test('the resend takes no backoff and is not one of the retries', async () => {
+    let n = 0;
+    const fetchFn = (async () =>
+      ++n === 1
+        ? Response.json({ error: { message: "Unknown parameter: 'stream_options'." } }, { status: 400 })
+        : Promise.reject(Object.assign(new Error('Connection refused'), { code: 'ConnectionRefused' }))) as unknown as typeof fetch;
+    const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('fake-model'), backoffMs: 1, fetchFn });
+    c.onDelta = () => {};
+    const err = await ask(c).catch((e) => e);
+    expect(n).toBe(3);
+    expect(String(err.message)).toContain('after 2 attempts');
+  });
+
+  test('a 400 that does not name stream_options is not sent again', async () => {
+    const { c, calls } = streaming(() => Response.json({ error: { message: 'bad request' } }, { status: 400 }));
+    const err = await ask(c).catch((e) => e);
+    expect(err).toBeInstanceOf(InfraError);
+    expect(calls.n).toBe(1);
   });
 });

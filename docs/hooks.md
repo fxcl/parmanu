@@ -11,7 +11,8 @@ parmanu reads the `hooks` key of these files, in this order:
 2. In a trusted project (`anu trust`): `.claude/settings.json`, `.claude/settings.local.json`, `.anu/settings.json`.
 
 Hooks from every file run; none replaces another. `--no-hooks` turns them all off for one chat. `/hooks` lists what
-loaded.
+loaded. Claude Code has more events than the ones below; a hook under one of them is skipped without a warning and
+`/hooks` names it as one it does not fire. A name that is no event at all is a warning.
 
 ```json
 {
@@ -24,6 +25,9 @@ loaded.
 ```
 
 `timeout` is in seconds (default 60). A hook still running at its timeout is killed with its children.
+
+A hook ends when its command exits. A process the hook starts in the background (`notify-send … &`) does not hold
+it up, and its later output is not kept. Of the hook's own stdout and stderr, at most 1 MB each is read back.
 
 ## Events
 

@@ -136,10 +136,17 @@ The chat has a `browser` tool: open a page, read its text and numbered links, bu
 | Variable | Meaning |
 |---|---|
 | `ANU_QUIET_STARTUP` | `1` hides the receipt banner when the chat opens |
+| `ANU_BELL` | `0` keeps the bell silent when a turn that ran for 30 seconds or more ends |
 | `NO_COLOR` | any value turns colours off |
 | `COLORTERM` | `truecolor` or `24bit` draws the parmanu colours exactly; otherwise parmanu uses the nearest of 256 colours (Windows Terminal and VS Code are detected on their own) |
 | `ANU_THEME` | `light` (the default), `dark`, or the name of a theme file (see Themes) |
 | `ANU_TUI` | `inline` keeps the chat on the terminal's main screen: lines that scroll off are written once and stay in the terminal's own scrollback (scroll with the terminal, not PageUp); after a width change the screen is cleared and earlier lines stay above it |
+
+What the model, a tool, an MCP server or a hook writes is cleaned before it reaches the screen: an escape sequence in
+it cannot clear the screen, set the clipboard or leave the alternate screen, and it cannot colour the interface
+itself. Chinese and Japanese text wraps between characters, and a line does not start with closing punctuation (a run of
+closing marks can).
+`anu -p` cleans text printed to a terminal the same way; a pipe or a file gets the text as it was written.
 
 ## Messages while a turn runs
 
@@ -148,6 +155,11 @@ Type while the agent works and press **Enter** to steer it: the message is shown
 `!command` runs a command in the project, shows its output, and sends the output with your next message. `!!command` only shows it.
 
 **Ctrl+G** opens the message in `$VISUAL` or `$EDITOR` (Notepad on Windows, vi elsewhere when neither is set); what you save comes back into the box. **Ctrl+X** copies the last answer through the terminal (OSC 52); a terminal that does not allow clipboard writes ignores it.
+
+**Ctrl+F** finds a line of the conversation: type to narrow the lines, Enter scrolls to the one picked. In inline mode
+(`ANU_TUI=inline`) the conversation lives in the terminal's own scrollback, so use the terminal's search instead.
+**Ctrl+R** searches the messages you sent in this project, newest first; Enter puts the one picked in the box. It
+works when no dialog is open; in `/resume` it renames the session instead.
 
 ## Images
 
@@ -179,6 +191,8 @@ Keys are written like `ctrl+shift+p`, `alt+enter`, `escape`, `pageup` or `f5`. T
 | `parmanu.followUp` | `alt+enter` | while a turn runs: send the message after it ends |
 | `parmanu.editor.external` | `ctrl+g` | edit the message in `$VISUAL` or `$EDITOR` |
 | `parmanu.copy` | `ctrl+x` | copy the last answer |
+| `parmanu.find` | `ctrl+f` | find a line of the conversation; Enter shows it |
+| `parmanu.history.search` | `ctrl+r` | search the messages sent before; Enter puts one in the box |
 | `parmanu.image.paste` | `alt+v` | attach the image on the clipboard to the next message |
 | `parmanu.scroll.pageUp` | `pageup` | scroll up a page |
 | `parmanu.scroll.pageDown` | `pagedown` | scroll down a page |

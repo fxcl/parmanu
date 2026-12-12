@@ -1,8 +1,15 @@
+import { escapeAt, SEQ } from './clean';
+
 /** Terminal display width of text: ANSI escapes take no columns, wide (CJK, emoji) graphemes take two. */
 
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const ANSI_AT = /^(?:\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))/;
+// One account of what an escape sequence is, shared with clean(): each goes whole, none of it is measured as text.
+const ANSI = new RegExp(SEQ, 'g');
 export const RESET = '\x1b[0m';
+/**
+ * Text that could move the cursor or change the screen: a control character (tab and newline excepted), or an escape
+ * that is not a style. The styles parmanu wrote are the common case and do not match, so most lines take the fast path.
+ */
+const UNSAFE = /[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f-\x9f]|\x1b(?!\[[0-9;]*m)/;
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 export function stripAnsi(s: string): string {
@@ -60,7 +67,7 @@ interface Token {
   text: string;
 }
 
-/** Splits s into ANSI escapes and grapheme clusters, in order. */
+/** Splits s into ANSI escapes and grapheme clusters, in order. Only styles survive (escapeAt says which are styles). */
 function tokens(s: string): Token[] {
   const out: Token[] = [];
   let plain = '';
@@ -70,24 +77,35 @@ function tokens(s: string): Token[] {
   };
   let i = 0;
   while (i < s.length) {
-    if (s[i] === '\x1b') {
-      const m = ANSI_AT.exec(s.slice(i));
-      if (m) {
+    const c = s.charCodeAt(i);
+    if (c === 0x1b) {
+      const e = escapeAt(s.slice(i));
+      if (e?.sgr) {
         flush();
-        out.push({ esc: true, text: m[0] });
-        i += m[0].length;
-        continue;
+        out.push({ esc: true, text: e.seq });
       }
+      i += e?.seq.length ?? 1;
+      continue;
     }
-    plain += s[i];
+    if ((c < 0x20 && c !== 9 && c !== 10) || (c >= 0x7f && c <= 0x9f)) {
+      i++;
+      continue;
+    }
+    plain += s[i]!;
     i++;
   }
   flush();
   return out;
 }
 
+/** s without what UNSAFE names. Every line goes through wrap, truncate or pad before it reaches the terminal. */
+function safe(s: string): string {
+  return UNSAFE.test(s) ? tokens(s).map((t) => t.text).join('') : s;
+}
+
 /** Cuts s to at most max columns, ending with the ellipsis when cut. Styles are reset before the ellipsis. */
 export function truncate(s: string, max: number, ellipsis = '…'): string {
+  s = safe(s);
   if (width(s) <= max) return s;
   const room = max - width(ellipsis);
   if (room < 0) return '';
@@ -108,22 +126,41 @@ export function truncate(s: string, max: number, ellipsis = '…'): string {
 
 /** Pads s with spaces to exactly n columns, cutting it when it is wider. */
 export function pad(s: string, n: number): string {
+  s = safe(s);
   const w = width(s);
   if (w > n) return truncate(s, n);
   return s + ' '.repeat(n - w);
 }
 
+/** Punctuation that stays on the line of the character before it, and punctuation that stays with the one after. */
+const CLOSING = '，。、；：！？）」』】》〉〕］｝”’…—·％';
+const OPENING = '（「『【《〈〔［｛“‘';
+
+/** Whether a line may break between two characters: next to a wide one, as Chinese and Japanese are written without spaces. */
+function canBreak(a: string, b: string): boolean {
+  return (graphemeWidth(a) === 2 || graphemeWidth(b) === 2) && !CLOSING.includes(b) && !OPENING.includes(a);
+}
+
+/** The last text token (not an escape) before index i in ts; -1 when there is none. */
+function textBefore(ts: Token[], i: number): number {
+  for (let j = i - 1; j >= 0; j--) if (!ts[j]!.esc) return j;
+  return -1;
+}
+
 /**
- * Wraps one line (no newlines) into lines of at most max columns. Breaks at the last space that fits, or inside a
- * word that is longer than a line. A style still open at a break is closed there and reopened on the next line.
+ * Wraps one line (no newlines) into lines of at most max columns. Breaks at the last space that fits, between a wide
+ * character and its neighbour, or inside a word that is longer than a line. A style still open at a break is closed
+ * there and reopened on the next line.
  */
 export function wrap(s: string, max: number): string[] {
+  s = safe(s);
   if (max < 1 || width(s) <= max) return [s];
   const lines: string[] = [];
   let cur: Token[] = [];
   let curW = 0;
   let style = '';
   const emit = (ts: Token[], open: string) => {
+    if (!ts.some((t) => !t.esc)) return;
     const text = ts.map((t) => t.text).join('');
     lines.push(open ? text + RESET : text);
   };
@@ -141,15 +178,38 @@ export function wrap(s: string, max: number): string[] {
         curW = 0;
         continue;
       }
-      let sp = -1;
-      for (let i = cur.length - 1; i >= 0; i--) {
-        if (!cur[i]!.esc && cur[i]!.text === ' ') {
-          sp = i;
-          break;
+      // Where the line breaks: right before the character that does not fit when canBreak allows it there; else
+      // after the last space in the line (the space goes), or at the last place canBreak allows. A line of one long
+      // word has none, and breaks where it is full.
+      const last = textBefore(cur, cur.length);
+      let space = -1;
+      let from = -1;
+      if (last < 0 || !canBreak(cur[last]!.text, t.text)) {
+        for (let i = last; i > 0; i--) {
+          if (cur[i]!.esc) continue;
+          const j = textBefore(cur, i);
+          if (j < 0) break;
+          if (cur[i]!.text === ' ') {
+            space = i;
+            break;
+          }
+          if (canBreak(cur[j]!.text, cur[i]!.text)) {
+            from = i;
+            break;
+          }
         }
+        // A closing mark that would start the next line takes the character before it along, unless that is a closing
+        // mark too: a row of them cannot be kept off a line start, and carrying them only makes short lines.
+        if (space < 0 && from < 0 && CLOSING.includes(t.text) && last > 0 && !CLOSING.includes(cur[last]!.text)) from = last;
       }
-      const head = sp > 0 ? cur.slice(0, sp) : cur;
-      const tail = sp > 0 ? cur.slice(sp + 1) : [];
+      let head = space > 0 ? cur.slice(0, space) : from > 0 ? cur.slice(0, from) : cur;
+      let tail = space > 0 ? cur.slice(space + 1) : from > 0 ? cur.slice(from) : [];
+      // What moves to the next line shares it with this character. When keeping a closing mark off a line start would
+      // leave no room for it, the mark starts the line after all: a line past the width is the worse break.
+      if (space < 0 && tail.reduce((n, x) => n + (x.esc ? 0 : graphemeWidth(x.text)), 0) + gw > max) {
+        head = cur;
+        tail = [];
+      }
       const styleAtBreak = style;
       emit(head, styleAtBreak);
       cur = [...(styleAtBreak ? [{ esc: true, text: styleAtBreak }] : []), ...tail];

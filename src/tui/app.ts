@@ -10,6 +10,7 @@ import { nextLevel } from '../models/thinking';
 import { COMMANDS, type CommandHost, runCommand, scopedModels } from './commands';
 import { levelBorder } from './levels';
 import { commonPrefix, fileItems, type Item, listFiles, pathItems, slashItems } from './complete';
+import { clean } from './clean';
 import { Dialog, type DialogResult, type DialogSpec } from './dialog';
 import { Editor } from './editor';
 import { type Attachment, atImages, imageMime, readClipboardImage, toAttachment } from './images';
@@ -27,7 +28,7 @@ import { todoLines } from '../agents/tools';
 
 /** The task list shows at most this many rows above the input box. */
 const TODO_ROWS = 6;
-import { truncate } from './width';
+import { stripAnsi, truncate } from './width';
 import { runShell } from '../tools/shell';
 import { type RunStatus, runStatusCommand, StatusLine } from './statusline';
 
@@ -60,6 +61,7 @@ export type AppRuntime = Pick<
   | 'clone'
   | 'navigate'
   | 'restoreFiles'
+  | 'restorePreview'
   | 'contextUsage'
   | 'outputStyle'
   | 'setOutputStyle'
@@ -130,6 +132,8 @@ const label = (i: Attachment) => `[image: ${i.name}, ${Math.max(1, Math.round(i.
 
 /** Frames are drawn at most this often. */
 const FRAME_MS = 16;
+/** A turn that ran this long rings the bell when it ends: the user has looked away. ANU_BELL=0 turns it off. */
+const BELL_AFTER_MS = 30_000;
 /** A second Ctrl+C on an empty box within this time quits. */
 const QUIT_MS = 1500;
 const MENU_ROWS = 8;
@@ -386,14 +390,15 @@ export class App {
         } else {
           if (this.spinner) clearInterval(this.spinner);
           this.spinner = null;
+          if (!this.done && this.startedAt !== undefined && Date.now() - this.startedAt >= BELL_AFTER_MS && this.o.env.ANU_BELL !== '0') this.term.write('\x07');
         }
         break;
       case 'delta':
         this.stepChars += (e.content?.length ?? 0) + (e.reasoning?.length ?? 0) + (e.toolArgs?.length ?? 0);
-        this.phase = e.toolArgs ? `writing ${e.tool || 'a tool call'}` : e.content ? 'answering' : 'thinking';
+        this.phase = e.toolArgs ? `writing ${clean(e.tool || 'a tool call')}` : e.content ? 'answering' : 'thinking';
         break;
       case 'assistant':
-        if (e.toolCalls.length) this.phase = e.toolCalls.map((c) => c.name).join(', ');
+        if (e.toolCalls.length) this.phase = e.toolCalls.map((c) => clean(c.name)).join(', ');
         break;
       case 'ledger':
         if (e.r.t === 'llm') {
@@ -527,6 +532,12 @@ export class App {
       case 'parmanu.copy':
         this.copy();
         return true;
+      case 'parmanu.find':
+        void this.find();
+        return true;
+      case 'parmanu.history.search':
+        void this.searchHistory();
+        return true;
       case 'parmanu.image.paste':
         this.pasteImage();
         return true;
@@ -540,6 +551,50 @@ export class App {
     if (!text) return this.transcript.note('Nothing to copy yet.', 'yellow');
     this.term.write(`\x1b]52;c;${Buffer.from(text, 'utf8').toString('base64')}\x07`);
     this.transcript.note('Copied the last answer (if nothing pastes, the terminal does not allow clipboard writes).');
+  }
+
+  /** Ctrl+F: a line of the conversation as the screen shows it; picking one scrolls it into view. */
+  private async find(): Promise<void> {
+    if (this.inline) return this.transcript.note("Inline mode keeps the conversation in the terminal's own scrollback; use its search.", 'yellow');
+    const lines = this.transcript.render(this.width());
+    const found = lines.map((text, i) => ({ text: stripAnsi(text).trim(), i })).filter((l) => l.text);
+    if (!found.length) return this.transcript.note('Nothing to find in yet.', 'yellow');
+    const times = new Map<string, number>();
+    for (const l of found) times.set(l.text, (times.get(l.text) ?? 0) + 1);
+    // A line that occurs more than once says which one it is, so that each option is its own.
+    const label = (l: { text: string; i: number }) => (times.get(l.text)! > 1 ? `${l.text}  (line ${l.i + 1})` : l.text);
+    const r = await this.pick({ title: 'Find in the conversation', options: found.map(label), filter: true, hint: 'Enter shows the line' });
+    if (this.done || !r?.choice) return;
+    // The conversation may have grown while the dialog was open (a running turn): the line is looked up where it is now,
+    // by its text and which occurrence of that text it is.
+    const wanted = found.findIndex((l) => label(l) === r.choice);
+    const nth = found.slice(0, wanted).filter((l) => l.text === found[wanted]!.text).length;
+    const now = this.transcript.render(this.width());
+    let at = -1;
+    for (let i = 0, seen = 0; i < now.length && at < 0; i++) {
+      if (stripAnsi(now[i]!).trim() !== found[wanted]!.text) continue;
+      if (seen++ === nth) at = i;
+    }
+    if (at < 0) return;
+    const bodyH = Math.max(1, this.term.rows - 2 - this.bottom().length);
+    // A third of the way down the transcript, as far back as it scrolls.
+    this.scroll = Math.max(0, Math.min(now.length - bodyH + Math.floor(bodyH / 3) - at, now.length - bodyH));
+    this.schedule();
+  }
+
+  /** Ctrl+R: the messages sent in this project, newest first; picking one puts it in the box. */
+  private async searchHistory(): Promise<void> {
+    const options = new Map<string, string>();
+    for (const text of [...this.o.history].reverse()) {
+      const one = text.replace(/\s+/g, ' ').trim();
+      if (one && !options.has(one)) options.set(one, text);
+    }
+    if (!options.size) return this.transcript.note('No messages sent in this project yet.', 'yellow');
+    const r = await this.pick({ title: 'Messages sent before, newest first', options: [...options.keys()], filter: true, hint: 'Enter puts it in the box' });
+    if (this.done || !r?.choice) return;
+    this.editor.setText(options.get(r.choice)!);
+    this.menu = null;
+    this.schedule();
   }
 
   /** Ctrl+G: the box's text in $VISUAL or $EDITOR; what is saved comes back into the box. */
@@ -669,11 +724,11 @@ export class App {
   private bottom(): string[] {
     const w = this.width();
     const dialog = this.dialogs[0]?.d;
-    if (dialog) return dialog.render(w);
+    if (dialog) return dialog.render(w, this.term.rows);
     const q = this.runtime.queued();
     const queue = [
-      ...q.steer.map((t) => muted(truncate(`  steer: ${t.replace(/\s+/g, ' ')}`, w))),
-      ...q.followUp.map((t) => muted(truncate(`  after this turn: ${t.replace(/\s+/g, ' ')}`, w))),
+      ...q.steer.map((t) => muted(truncate(`  steer: ${clean(t).replace(/\s+/g, ' ')}`, w))),
+      ...q.followUp.map((t) => muted(truncate(`  after this turn: ${clean(t).replace(/\s+/g, ' ')}`, w))),
       ...this.images.map((i) => muted(truncate(`  ${label(i)}`, w))),
       ...this.todoRows(w),
     ];
@@ -682,7 +737,7 @@ export class App {
     if (!this.menu) return box;
     const first = Math.max(0, this.menu.sel - MENU_ROWS + 1);
     const menu = this.menu.items.slice(first, first + MENU_ROWS).map((it, i) => {
-      const line = truncate(`  ${it.label}${it.detail ? `  ${muted(it.detail)}` : ''}`, w);
+      const line = truncate(`  ${clean(it.label)}${it.detail ? `  ${muted(clean(it.detail))}` : ''}`, w);
       return first + i === this.menu!.sel ? inverse(line) : line;
     });
     return [...box, ...menu];
@@ -695,7 +750,7 @@ export class App {
     const lines = todoLines(todos);
     const at = Math.max(0, todos.findIndex((t) => t.status !== 'completed'));
     const first = Math.min(Math.max(0, at - 1), Math.max(0, lines.length - TODO_ROWS));
-    return lines.slice(first, first + TODO_ROWS).map((l) => muted(truncate(`  ${l}`, w)));
+    return lines.slice(first, first + TODO_ROWS).map((l) => muted(truncate(`  ${clean(l)}`, w)));
   }
 
   private bodyHeight(): number {

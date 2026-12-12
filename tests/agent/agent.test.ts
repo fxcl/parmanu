@@ -2,16 +2,18 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type AgentDeps, DEFAULT_THINK, resumeAgent, runAgent, thinkFromEnv, adaptiveThinkFromEnv } from '../../src/agent/agent';
+import { Session } from '../../src/agent/session';
 import { HeadlessAsker } from '../../src/ask/asker';
 import { Ledger } from '../../src/ledger/ledger';
-import { InfraError } from '../../src/llm/client';
+import { ContextOverflowError, InfraError } from '../../src/llm/client';
 import { profileFor } from '../../src/llm/profiles';
 import type { ChatRequest, ChatResult, LLM, ToolCall } from '../../src/llm/types';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 import { DESIGN_SYSTEM } from '../../src/agent/design';
 
 let n = 0;
-type Reply = Partial<ChatResult> | 'infra';
+/** 'infra' and 'overflow': the request fails, with the harness's error for a broken server and for a prompt too long. */
+type Reply = Partial<ChatResult> | 'infra' | 'overflow';
 /** One reply with several tool calls, the way the agent loop expects the model to batch independent work. */
 const calls = (...cs: Array<[string, Record<string, unknown>]>): Reply => ({
   toolCalls: cs.map(([name, args]): ToolCall => ({ id: `t${++n}`, name, args })),
@@ -50,6 +52,7 @@ class Model implements LLM {
     const r = this.script.shift();
     if (!r) throw new Error(`script ran out at request ${this.requests.length}`);
     if (r === 'infra') throw new InfraError('server went away');
+    if (r === 'overflow') throw new ContextOverflowError("LLM request rejected: the context no longer fits the model's window (HTTP 400)");
     return { ...base, ...r };
   }
   sawText(s: string): boolean {
@@ -226,6 +229,16 @@ describe('agent loop', () => {
     expect(s.ledger.ofType('restored_green')).toHaveLength(1);
   });
 
+  test('when the last passing state cannot be put back, the run says so instead of claiming a restore', async () => {
+    const s = setup();
+    const m = new Model([calls(['set_check', { cmd: CHECK }]), calls(FIX), calls(['bash', { cmd: 'rm math.js && mkdir math.js' }]), calls(FINISH), calls(FINISH)]);
+    const res = await runAgent(s.deps(m), 'Fix add in math.js');
+    expect(res.verified).toBe(false);
+    expect(res.summary).toContain('was not put back: math.js: it is a directory now');
+    expect(res.summary).not.toContain('Restored the last state');
+    expect(s.ledger.ofType('restored_green')).toEqual([expect.objectContaining({ refused: 'math.js: it is a directory now' })]);
+  });
+
   test('once the check passes and nothing changes, the run is nudged and then ended', async () => {
     const s = setup();
     const read = calls(['read', { path: 'test-math.js' }]);
@@ -320,6 +333,31 @@ describe('agent loop', () => {
     expect(s.math()).toContain('return a + b;');
   });
 
+  test('when the thrash guard cannot put the closest version back, the model is told what the repository holds and shown the check the tree really gives', async () => {
+    const s = setup();
+    const file = (add: string, mul: string) => `export function add(a, b) {\n  return ${add};\n}\n\nexport function mul(a, b) {\n  return ${mul};\n}\n`;
+    const fresh = (i: number): Reply => calls(['write', { path: 'math.js', content: file(`a * b + ${i}`, `a + b + ${i}`) }]);
+    const m = new Model([
+      calls(['set_check', { cmd: CHECK }]),
+      calls(['write', { path: 'math.js', content: file('a + b', 'a + b + 0') }]),
+      fresh(10),
+      fresh(11),
+      fresh(12),
+      fresh(13),
+      // The file the closest version holds is now a directory: it cannot be put back.
+      calls(['bash', { cmd: 'rm math.js && mkdir math.js' }]),
+      calls(FINISH),
+      calls(FINISH),
+      calls(FINISH),
+    ]);
+    const res = await runAgent({ ...s.deps(m), loop: null }, 'Fix add in math.js');
+    expect(res.verified).toBe(false);
+    expect(s.ledger.ofType('thrash')).toEqual([expect.objectContaining({ files: ['math.js'], bestTurn: 2, restored: false, refused: 'math.js: it is a directory now' })]);
+    expect(m.sawText('It could not be put back (math.js: it is a directory now): the repository holds your latest version, not that one.')).toBe(true);
+    // The check the tree gives now is the one the model is shown, not the closest version's.
+    expect(m.sawText('ERR_UNSUPPORTED_DIR_IMPORT')).toBe(true);
+  });
+
   test('a run that ends on the limit hands in the version that passed the most tests, not the last edit (crust go/forth peaked at 39/49)', async () => {
     const s = setup();
     const file = (add: string, mul: string) => `export function add(a, b) {\n  return ${add};\n}\n\nexport function mul(a, b) {\n  return ${mul};\n}\n`;
@@ -369,6 +407,27 @@ describe('agent loop', () => {
     expect(s.math()).toContain('return a * b;');
   });
 
+  test('when the closest version cannot be put back at the end of a pass, the next pass starts from what the repository holds', async () => {
+    const s = setup();
+    const file = (add: string, mul: string) => `export function add(a, b) {\n  return ${add};\n}\n\nexport function mul(a, b) {\n  return ${mul};\n}\n`;
+    const m = new Model([
+      calls(['set_check', { cmd: CHECK }]),
+      calls(['write', { path: 'math.js', content: file('a + b', 'a + b + 0') }]), // 1 of 2: the closest so far
+      calls(['write', { path: 'math.js', content: file('a * b + 1', 'a + b + 2') }]), // pass 1 ends worse, kept
+      calls(['write', { path: 'math.js', content: file('a * b + 3', 'a + b + 4') }]),
+      // The file the closest version holds is now a directory: it cannot be put back when the pass ends worse again.
+      calls(['bash', { cmd: 'rm math.js && mkdir math.js' }]),
+      calls(['write', { path: 'other.js', content: 'x\n' }]),
+      calls(FINISH),
+      calls(FINISH),
+    ]);
+    const res = await runAgent({ ...s.deps(m), loop: { checks: 2, tokens: 1e9 } }, 'Fix add in math.js');
+    expect(res.verified).toBe(false);
+    expect(s.ledger.ofType('loop_restore')).toEqual([expect.objectContaining({ bestTurn: 2, refused: 'math.js: it is a directory now' })]);
+    const p3 = m.requests.find((r) => r.messages.some((x) => x.content.includes('# Pass 3')))!;
+    expect(p3.messages[1]!.content).not.toContain('put back the closest version');
+  });
+
   test('looped episodes off with loop: null; a single failed check does not end a pass', async () => {
     const s = setup();
     const m = new Model([calls(['set_check', { cmd: CHECK }]), calls(['edit', { path: 'math.js', old: 'return a - b;', new: 'return a * b;' }]), calls(['edit', { path: 'math.js', old: 'return a * b;\n}\n\nexport', new: 'return a + b;\n}\n\nexport' }]), calls(FINISH)]);
@@ -413,6 +472,26 @@ export function mul(a, b) {
     expect(readFileSync(join(s.root, '.anu', 'attempt-1', 'math.js'), 'utf8')).toContain('a * b + 3');
     expect(s.math()).toContain('return a * b;');
     expect(s.math()).toContain('return a + b;');
+  });
+
+  test('restart-smart: when the closest version cannot be put back, the fresh start begins from what the repository holds and the ledger says why', async () => {
+    const s = setup();
+    const file = (add: string, mul: string) => `export function add(a, b) {\n  return ${add};\n}\n\nexport function mul(a, b) {\n  return ${mul};\n}\n`;
+    const m = new Model([
+      calls(['set_check', { cmd: CHECK }]),
+      calls(['write', { path: 'math.js', content: file('a + b', 'a + b + 0') }]), // 1 of 2: the closest so far
+      calls(['write', { path: 'math.js', content: file('a * b + 1', 'a + b + 2') }]), // 0 of 2
+      // The file the closest version holds is now a directory: it cannot be put back.
+      calls(['bash', { cmd: 'rm math.js && mkdir math.js' }]),
+      calls(['write', { path: 'other.js', content: 'x\n' }]),
+      calls(FINISH),
+      calls(FINISH),
+    ]);
+    const res = await runAgent({ ...s.deps(m), wallMs: 600_000, loop: null, restart: { stallChecks: 2, minTokens: 0, max: 1 } }, 'Fix add in math.js');
+    expect(res.verified).toBe(false);
+    expect(s.ledger.ofType('restart')).toEqual([expect.objectContaining({ n: 1, restored: false, refused: 'math.js: it is a directory now' })]);
+    const fresh = m.requests.find((r) => r.messages.some((x) => x.content.includes('# Fresh start 1')))!;
+    expect(fresh.messages[1]!.content).not.toContain('put back to the version that came closest');
   });
 
   test('design switch: after N failed checks with no gain, a fresh-context call names designs, the code goes back to the base and the conversation restarts under design A', async () => {
@@ -651,6 +730,62 @@ export function mul(a, b) {
     expect(second.requests[0].messages.some((x) => x.content.includes('Fix add in math.js'))).toBe(true);
     expect(second.sawText('has now resumed')).toBe(true);
     expect(second.sawText('CHECK PASSED')).toBe(true);
+  });
+
+  test('a prompt the server turns away as too long is compacted once, whatever the estimates said, and sent again', async () => {
+    const s = setup();
+    const m = new Model([calls(['set_check', { cmd: CHECK }]), 'overflow', calls(FIX), calls(FINISH)]);
+    const res = await runAgent(s.deps(m), 'Fix add in math.js');
+    expect(res).toMatchObject({ status: 'done', verified: true });
+    expect(m.compactions).toBe(1);
+    expect(s.ledger.ofType('compact')).toEqual([expect.objectContaining({ reason: 'overflow' })]);
+    expect(s.ledger.ofType('llm').map((r) => r.turn)).toEqual([1, 2, 3]);
+    expect(m.sawText('Handover note from earlier in this run')).toBe(true);
+  });
+
+  test('still too long after that compaction: the run ends as infra_error and says where to look', async () => {
+    const s = setup();
+    const m = new Model(['overflow', 'overflow']);
+    const res = await runAgent(s.deps(m), 'Fix add in math.js');
+    expect(res.status).toBe('infra_error');
+    expect(res.summary).toContain('still does not fit');
+    expect(res.summary).toContain('ANU_CTX');
+    expect(m.compactions).toBe(1);
+    expect(m.requests).toHaveLength(3);
+  });
+
+  test('when even the request for the handover note is too long, the conversation is still cut down', async () => {
+    const s = setup();
+    let asks = 0;
+    const llm: LLM = {
+      async chat(req) {
+        if (req.messages.at(-1)!.content.startsWith('Your context is nearly full')) throw new ContextOverflowError('too long for the note');
+        if (++asks === 1) throw new ContextOverflowError("LLM request rejected: the context no longer fits the model's window (HTTP 400)");
+        return { content: '', toolCalls: [{ id: 'finish', name: 'finish', args: { summary: 'gave up' } }], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+      },
+    };
+    const res = await runAgent(s.deps(llm), 'Fix add in math.js');
+    expect(res.status).not.toBe('infra_error');
+    expect(asks).toBe(2);
+    const saved = Session.load(s.deps(llm).sessionPath);
+    expect(saved.messages.some((m) => m.content.includes('(No handover note was written'))).toBe(true);
+  });
+
+  test('a compaction the estimates asked for, whose handover note the server turns away as too long, cuts the conversation down without it', async () => {
+    const big = Array.from({ length: 400 }, (_, i) => `line ${i} ${'x'.repeat(60)}`).join('\n');
+    const s = setup({ ...fixtureFiles('js-add'), 'notes.txt': big }, 6000);
+    const reads = Array.from({ length: 6 }, (_, i) => calls(['read', { path: 'notes.txt', offset: i * 50 + 1, limit: 50 }]));
+    const m = new Model([calls(['set_check', { cmd: CHECK }]), ...reads, calls(FIX), calls(FINISH)]);
+    // The server's window is smaller than the one parmanu measured: the request for the note does not fit either.
+    const llm: LLM = {
+      async chat(req) {
+        if (req.messages.at(-1)!.content.startsWith('Your context is nearly full')) throw new ContextOverflowError("LLM request rejected: the context no longer fits the model's window (HTTP 400)");
+        return m.chat(req);
+      },
+    };
+    const res = await runAgent(s.deps(llm), 'Fix add in math.js');
+    expect(res).toMatchObject({ status: 'done', verified: true });
+    expect(m.sawText('No handover note was written')).toBe(true);
   });
 });
 
