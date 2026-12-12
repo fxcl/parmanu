@@ -37,8 +37,9 @@ around the project and write an `AGENTS.md`.
 
 ## Context, cost and doctor
 
-- `/context` shows what fills the context window: the system prompt, the tool definitions, the messages and the memory
-  files, with a bar and the free space.
+- `/context` shows what fills the context window: the system prompt, the tool definitions, the stored messages, the
+  request-only harness state (current check, time left and open todos), and the memory files, with a bar and the free
+  space. Estimates use the same request budget as the agent; the server's last count is shown separately.
 - `/cost` shows the tokens in and out of this session, and the cost when the model has a price.
 - `/doctor` checks the install: the version, git, bash, the settings files, the model server (and whether it lists
   the model), the MCP servers and the context files.

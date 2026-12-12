@@ -136,6 +136,22 @@ describe('session', () => {
     expect(s.tokens()).toBe(1000 + 106);
   });
 
+  test('observe can discount request-only tokens, and the discount survives a reload', () => {
+    const p = path();
+    const s = new Session(p);
+    s.start(META, [sys, user]);
+    s.observe(1000, 2, 100);
+    expect(s.tokens()).toBe(900);
+    expect(s.tokens({ tools: 80, harness: 20 })).toBe(1000);
+    expect(Session.load(p).tokens()).toBe(900);
+  });
+
+  test('an old usage record without unpersisted still adds harness once and tools once', () => {
+    const p = path();
+    writeFileSync(p, [JSON.stringify({ k: 'meta', ...META }), JSON.stringify({ k: 'start', messages: [sys, user] }), JSON.stringify({ k: 'usage', prompt: 1000, count: 2 })].join('\n') + '\n');
+    expect(Session.load(p).tokens({ tools: 100, harness: 50 })).toBe(1050);
+  });
+
   test('shrinkToolResults keeps the newest results and the head and tail of old ones', () => {
     const ms = [tool('1', 'A'.repeat(50) + 'B'.repeat(1000) + 'C'.repeat(50)), tool('2', 'D'.repeat(2000))];
     const out = shrinkToolResults(ms, 200, 1);

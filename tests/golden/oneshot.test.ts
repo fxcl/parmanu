@@ -9,8 +9,9 @@ import { fixtureFiles, makeRepo } from '../helpers/repo';
 
 /**
  * The 45/45 guard. `anu run --agent` with the 45/45 environment must send the same requests, for the same scripted
- * model, as it did at a339c66 (the commit that scored 45/45). The fixture was captured there, before any CLI work.
- * Delete the fixture only when a change to the requests is intended and reviewed.
+ * model, as it did at a339c66 (the commit that scored 45/45). The fixture was rebased for the request-quality change: the prompt now has an explicit authority boundary,
+ * request-only harness context and the restored check guidance. Rebase it again only when a request change is intended
+ * and reviewed.
  */
 export const ENV_45: Record<string, string> = {
   ANU_RACE: '0',

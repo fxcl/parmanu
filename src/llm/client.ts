@@ -2,7 +2,7 @@ import { isContextOverflow } from './errors';
 import type { Profile } from './profiles';
 import { type Delta, readStream, StreamError } from './stream';
 import { bodyText, networkFailure, shownUrl } from './transport';
-import { parseToolCallsFromText } from './toolparse';
+import { parseToolCallsFromText, uniqueCallIds } from './toolparse';
 import type { ChatRequest, ChatResult, LLM, Message, ToolCall, ToolSchema } from './types';
 
 export class InfraError extends Error {}
@@ -22,7 +22,7 @@ export interface ClientOptions {
 }
 
 function toWire(m: Message): Record<string, unknown> {
-  if (m.role === 'tool') return { role: 'tool', content: m.content, tool_call_id: m.toolCallId };
+  if (m.role === 'tool') return { role: 'tool', content: m.isError ? (m.content.startsWith('Tool error:') ? m.content : `Tool error:\n${m.content}`) : m.content, tool_call_id: m.toolCallId };
   if (m.role === 'assistant' && m.toolCalls?.length) {
     return {
       role: 'assistant',
@@ -44,12 +44,12 @@ function withImages(m: Message): string | Record<string, unknown>[] {
 
 function toTextMode(msgs: Message[], tools: ToolSchema[]): Record<string, unknown>[] {
   const toolDoc = tools.length
-    ? `\n\n# Tools\nCall exactly one tool per reply, in this format:\n<tool_call>{"name": "<tool>", "arguments": {...}}</tool_call>\nAvailable tools:\n` +
+    ? `\n\n# Tools\nCall tools in this format, one per line, when they are needed:\n<tool_call>{"name": "<tool>", "arguments": {...}}</tool_call>\nAvailable tools:\n` +
       tools.map((t) => `- ${t.name}: ${t.description} Parameters: ${JSON.stringify(t.parameters)}`).join('\n')
     : '';
   return msgs.map((m, i) => {
     if (m.role === 'system' && i === 0) return { role: 'system', content: m.content + toolDoc };
-    if (m.role === 'tool') return { role: 'user', content: `Tool result:\n${m.content}` };
+    if (m.role === 'tool') return { role: 'user', content: m.isError ? (m.content.startsWith('Tool error:') ? m.content : `Tool error:\n${m.content}`) : `Tool result:\n${m.content}` };
     if (m.role === 'assistant' && m.toolCalls?.length) {
       const calls = m.toolCalls.map((c) => `<tool_call>${JSON.stringify({ name: c.name, arguments: c.args })}</tool_call>`).join('\n');
       return { role: 'assistant', content: `${m.content}\n${calls}`.trim() };
@@ -59,7 +59,7 @@ function toTextMode(msgs: Message[], tools: ToolSchema[]): Record<string, unknow
 }
 
 /** Injected before the end-of-thinking tag when the budget runs out, so the reply turns to action. */
-const THINK_BUDGET_MESSAGE = '\n\nI have thought enough. Now I act: one tool call.\n';
+const THINK_BUDGET_MESSAGE = '\n\nI have thought enough. Now I act.\n';
 
 export class OpenAIClient implements LLM {
   /** Raised for the rest of the run once a reply is cut off: a model that thinks long once will do it again. */
@@ -114,7 +114,7 @@ export class OpenAIClient implements LLM {
     let toolCalls: ToolCall[] = [];
     for (const tc of msg.tool_calls ?? []) {
       try {
-        toolCalls.push({ id: tc.id ?? `call_${toolCalls.length}`, name: tc.function.name, args: JSON.parse(tc.function.arguments || '{}') });
+        toolCalls.push({ id: typeof tc.id === 'string' ? tc.id : '', name: tc.function.name, args: JSON.parse(tc.function.arguments || '{}') });
       } catch {
         parseFailures++;
       }
@@ -137,7 +137,7 @@ export class OpenAIClient implements LLM {
     const t = json?.timings;
     return {
       content,
-      toolCalls,
+      toolCalls: uniqueCallIds(toolCalls),
       parseFailures,
       truncated: cut,
       usage: { prompt: json?.usage?.prompt_tokens ?? 0, completion: json?.usage?.completion_tokens ?? 0 },

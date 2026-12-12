@@ -16,13 +16,14 @@ import { stallNote } from './guards';
 import { DONE_NUDGE, taskMessage } from './prompt';
 import { checkFiles, failingEntries } from './ratchet';
 import { closeness, describeRun } from './thrash';
-import { schemasFor } from './schemas';
 import { FINISH } from './tools';
+import { validateArgs } from './schemas';
 import { atCheckpoint, restoreCheckpoint, takeCheckpoint } from './checkpoint';
 import { compact, maybeCompact } from './compaction';
 import { adoptBest, designPass, loopPass, restartPass, thrashNote } from './recovery';
 import { closer, editedTracked, markGreen, NO_SOURCE_CHANGE, projectBlocksEnd, projectRun, runCheck, runTool, SHOWS_FAILURE, shown, sourceChanged, tail } from './checks';
 import { diffNow } from './facts';
+import { buildTurnRequest, type TurnRequestOptions } from './request';
 import { CHAT_SAY_IT, STUCK_NOTE, systemFor } from './prompts';
 import { newState, persisted, projectCheckNote, restoreState, type AgentDeps, type Persisted, type State } from './state';
 
@@ -56,6 +57,7 @@ export async function runAgent(deps: AgentDeps, task: string, images?: ImagePart
       task,
       verify: deps.projectVerify,
       deadline: a.deadline,
+      window: deps.window,
       thinkBudget: deps.race.thinkBudget,
       lanes: deps.race.lanes,
     });
@@ -165,6 +167,7 @@ async function takeRace(a: State): Promise<RunResult | null> {
 }
 
 function result(a: State, status: RunStatus, verified: boolean, summary: string): RunResult {
+  a.session.setState(persisted(a));
   const changed = changedFiles(a.deps.root, a.base);
   a.deps.ledger.append('final', { status, verified, changed, summary, turns: a.turn, compactions: a.session.compactions });
   return { status, verified, changed, falseClaims: 0, asks: 0, assumptions: 0, summary };
@@ -238,6 +241,8 @@ async function end(a: State, summary: string, why: 'finish' | 'idle' | 'limit' |
 }
 
 async function tryFinish(a: State, call: ToolCall): Promise<{ done: boolean; out: string }> {
+  const invalid = validateArgs(FINISH, call.args);
+  if (invalid) return { done: false, out: invalid };
   const summary = String(call.args.summary ?? '').trim() || 'finished';
   if (a.deps.projectVerify && !a.projectRejected) {
     const p = await projectRun(a);
@@ -289,28 +294,28 @@ async function loop(a: State): Promise<RunResult> {
   const think = deps.think ?? DEFAULT_THINK;
   const adaptive = deps.adaptiveThink ?? adaptiveThinkFromEnv(process.env);
   const doneAfter = deps.doneAfter ?? 3;
+  const requestOptions = (signal?: AbortSignal): TurnRequestOptions => ({
+    maxTokens: budget.reserve,
+    thinkBudget: Math.min(a.deep ? think.deep : think.routine, budget.reserve),
+    ...(adaptive ? { think: a.deep } : {}),
+    ...(a.loops.temperature(deps.profile.temperature) !== undefined ? { temperature: a.loops.temperature(deps.profile.temperature) } : {}),
+    // On a slot shared with the race lanes a long reply can take minutes; only the deadline should cut it off.
+    timeoutMs: Math.max(60_000, a.deadline - Date.now()),
+    ...(a.race && signal ? { signal } : {}),
+  });
 
   while (a.turn < maxTurns) {
     const raced = await takeRace(a);
     if (raced) return raced;
     if (Date.now() > a.deadline) return end(a, 'Stopped: out of time.', 'limit');
-    await maybeCompact(a, 'hard');
+    await maybeCompact(a, 'hard', buildTurnRequest(a, requestOptions()));
     a.turn++;
     const countBefore = session.messages.length;
     const t0 = Date.now();
     const deepTurn = a.deep;
     const stop = new AbortController();
-    const chat = deps.llm.chat({
-      messages: session.messages,
-      tools: schemasFor(deps),
-      maxTokens: budget.reserve,
-      thinkBudget: a.deep ? think.deep : think.routine,
-      ...(adaptive ? { think: a.deep } : {}),
-      ...(a.loops.temperature(deps.profile.temperature) !== undefined ? { temperature: a.loops.temperature(deps.profile.temperature) } : {}),
-      // On a slot shared with the race lanes a long reply can take minutes; only the deadline should cut it off.
-      timeoutMs: Math.max(60_000, a.deadline - Date.now()),
-      ...(a.race ? { signal: stop.signal } : {}),
-    });
+    const built = buildTurnRequest(a, requestOptions(stop.signal));
+    const chat = deps.llm.chat(built.request);
     let r: ChatResult | null;
     try {
       r = a.race ? await Promise.race([chat, a.race.win.then(() => null)]) : await chat;
@@ -334,8 +339,21 @@ async function loop(a: State): Promise<RunResult> {
       a.turn--;
       continue;
     }
-    session.observe(r.usage.prompt, countBefore);
-    deps.ledger.append('llm', { turn: a.turn, prompt: r.usage.prompt, completion: r.usage.completion, ms: Date.now() - t0, deep: deepTurn, ...(r.cache ? { cached: r.cache.hit } : {}) });
+    session.observe(r.usage.prompt, countBefore, built.unpersistedTokens);
+    deps.ledger.append('llm', {
+      turn: a.turn,
+      prompt: r.usage.prompt,
+      completion: r.usage.completion,
+      ms: Date.now() - t0,
+      deep: deepTurn,
+      inputEst: built.metadata.inputTokens,
+      outputEst: built.metadata.outputTokens,
+      totalEst: built.metadata.totalTokens,
+      systemHash: built.metadata.systemHash,
+      toolsHash: built.metadata.toolsHash,
+      sections: built.metadata.sections,
+      ...(r.cache ? { cached: r.cache.hit } : {}),
+    });
     a.deep = false;
 
     if (r.toolCalls.length === 0) {
@@ -381,6 +399,8 @@ async function loop(a: State): Promise<RunResult> {
 
     const diffBefore = diffNow(a);
     const outs = new Map<string, string>();
+    const oks = new Map<string, boolean>();
+    let batchError: InfraError | Interrupted | null = null;
     let finishCall: ToolCall | null = null;
     let lastEditId: string | null = null;
     let sawFailure = false;
@@ -389,21 +409,34 @@ async function loop(a: State): Promise<RunResult> {
     a.ctx.edits = [];
     a.lastEditFailed = false;
     for (const call of r.toolCalls) {
+      if (batchError) {
+        outs.set(call.id, 'Not run: the turn stopped after an earlier tool failed.');
+        oks.set(call.id, false);
+        continue;
+      }
       if (call.name === FINISH.name) {
         finishCall ??= call;
         continue;
       }
       const okBefore = a.ctx.edits.filter((e) => e.ok).length;
-      const cmd = call.name === 'bash' && typeof call.args.cmd === 'string' ? call.args.cmd : null;
+      const cmd = call.name === 'bash' && typeof call.args?.cmd === 'string' ? call.args.cmd : null;
       // An edit earlier in this reply makes diffBefore stale, so only refuse before any edit has landed.
       const refused = cmd !== null && !a.ctx.edits.some((e) => e.ok) ? a.repeats.refuse(cmd, diffBefore) : null;
       if (refused !== null) refusedCalls++;
       else otherCalls++;
-      const wpath = call.name === 'write' && typeof call.args.path === 'string' ? call.args.path : null;
+      const wpath = call.name === 'write' && typeof call.args?.path === 'string' ? call.args.path : null;
       const blockedWrite = wpath !== null ? a.thrash.refuseWrite(wpath, a.turn) : null;
       const existed = wpath !== null && existsSync(join(a.deps.root, wpath));
-      const { out: raw, ok } =
-        refused !== null ? { out: refused, ok: false } : blockedWrite !== null ? { out: blockedWrite, ok: false } : await runTool(a, call);
+      let raw: string;
+      let ok: boolean;
+      try {
+        ({ out: raw, ok } = refused !== null ? { out: refused, ok: false } : blockedWrite !== null ? { out: blockedWrite, ok: false } : await runTool(a, call));
+      } catch (e) {
+        if (!(e instanceof InfraError) && !(e instanceof Interrupted)) throw e;
+        batchError = e;
+        raw = (e as Error).message || 'the turn was interrupted';
+        ok = false;
+      }
       if (wpath !== null && blockedWrite === null && ok && existed) a.thrash.onRewrite(wpath);
       const out = cmd !== null && refused === null ? raw + (a.repeats.note(cmd, diffBefore, raw) ?? '') : raw;
       if (a.ctx.edits.filter((e) => e.ok).length > okBefore) lastEditId = call.id;
@@ -411,15 +444,18 @@ async function loop(a: State): Promise<RunResult> {
       if (!ok && (call.name === 'edit' || call.name === 'write')) a.deep = true;
       if (call.name === 'bash' && SHOWS_FAILURE.test(raw)) sawFailure = true;
       outs.set(call.id, trimOutput(out, budget.toolOutput));
+      oks.set(call.id, ok);
       deps.ledger.append('tool_call', { turn: a.turn, name: call.name, args: clip(call.args), ok, output: out.slice(0, 1500) });
     }
+
+    for (const e of a.ctx.edits) if (e.ok) a.written.add(e.path.replaceAll('\\', '/'));
 
     if (editedTracked(a)) a.fixTurn = a.turn;
 
     // One check run per reply, attached to its last edit: the model sees the effect of the change at once.
     const diffAfter = diffNow(a);
     let checkFailed = false;
-    if (lastEditId && a.check && diffAfter !== diffBefore) {
+    if (!batchError && lastEditId && a.check && diffAfter !== diffBefore) {
       const run = await runCheck(a);
       checkFailed = run.code !== 0;
       a.looper?.onCheck(checkFailed);
@@ -440,14 +476,21 @@ async function loop(a: State): Promise<RunResult> {
     }
 
     let finished: { done: boolean; out: string } | null = null;
-    if (finishCall) {
+    if (!batchError && finishCall) {
       finished = await tryFinish(a, finishCall);
       outs.set(finishCall.id, finished.done ? 'Finished.' : finished.out);
+      oks.set(finishCall.id, finished.done);
+    }
+    if (batchError && finishCall && !outs.has(finishCall.id)) {
+      outs.set(finishCall.id, 'Not run: the turn stopped after an earlier tool failed.');
+      oks.set(finishCall.id, false);
     }
     for (const call of r.toolCalls) {
-      session.push({ role: 'tool', toolCallId: call.id, content: outs.get(call.id) ?? 'Skipped: only the first finish call counts.' });
+      const ok = oks.get(call.id) ?? false;
+      session.push({ role: 'tool', toolCallId: call.id, content: outs.get(call.id) ?? 'Skipped: only the first finish call counts.', ...(ok ? {} : { isError: true }) });
     }
     if (finished?.done) return end(a, finished.out, 'finish');
+    if (batchError) throw batchError;
     const afterTools = session.messages.length;
     const looped = breakLoop(a, r.toolCalls, outs, countBefore, diffBefore, diffAfter);
 
@@ -505,7 +548,7 @@ async function loop(a: State): Promise<RunResult> {
     // Chat: what the user typed during this step goes in before the next model call.
     for (const text of deps.steer?.() ?? []) session.push({ role: 'user', content: text });
     session.setState(persisted(a));
-    await maybeCompact(a, 'soft');
+    await maybeCompact(a, 'soft', buildTurnRequest(a, requestOptions()));
   }
   return end(a, `Stopped: used all ${maxTurns} turns.`, 'limit');
 }

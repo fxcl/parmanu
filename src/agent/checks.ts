@@ -3,6 +3,7 @@
 import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { changedFiles, fileAtRef, git, revertFiles } from '../git/git';
+import { Interrupted } from '../llm/abortable';
 import { InfraError } from '../llm/client';
 import type { ToolCall } from '../llm/types';
 import { pipefail, runShell } from '../tools/shell';
@@ -16,7 +17,7 @@ import { outputHeader } from './shape';
 import { testAhead, testCount, testScore } from './testcount';
 import { closeness } from './thrash';
 import { whyNote } from './why';
-import { allowed, resolveTool, schemasFor } from './schemas';
+import { allowed, resolveTool, schemasFor, validateArgs } from './schemas';
 import { BASELINE, SET_CHECK } from './tools';
 import type { CheckRun, State } from './state';
 import { diffNow, readIn } from './facts';
@@ -197,6 +198,9 @@ export async function runTool(a: State, call: ToolCall): Promise<{ out: string; 
   }
   const permit = a.deps.permit;
   if (call.name === SET_CHECK.name || call.name === BASELINE.name) {
+    const schema = schemasFor(a.deps).find((s) => s.name === call.name)!;
+    const invalid = validateArgs(schema, call.args);
+    if (invalid) return { out: invalid, ok: false };
     // The checks run commands: the permission check sees them as such.
     const no = permit ? await permit(call.name, call.args, false) : null;
     if (no !== null) return { out: no, ok: false };
@@ -211,6 +215,8 @@ export async function runTool(a: State, call: ToolCall): Promise<{ out: string; 
     if (pre.block !== undefined) return { out: pre.block, ok: false };
     if (pre.args) args = pre.args;
   }
+  const invalid = validateArgs(tool.schema, args);
+  if (invalid) return { out: invalid, ok: false };
   if (permit) {
     const no = await permit(call.name, args, tool.readOnly);
     if (no !== null) return { out: no, ok: false };
@@ -219,7 +225,7 @@ export async function runTool(a: State, call: ToolCall): Promise<{ out: string; 
   try {
     res = { out: await tool.run(args, a.ctx), ok: true };
   } catch (e) {
-    if (e instanceof InfraError) throw e;
+    if (e instanceof InfraError || e instanceof Interrupted) throw e;
     res = { out: `Error: ${(e as Error).message}`, ok: false };
   }
   return hooks ? hooks.after(call.name, args, res) : res;

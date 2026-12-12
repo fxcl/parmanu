@@ -3,7 +3,7 @@ import { HeadlessAsker } from '../../src/ask/asker';
 import { DEFAULT_ENV } from '../../src/config/settings';
 import type { Resources } from '../../src/resources/load';
 import { type ChatEvent, ChatRuntime } from '../../src/runtime/chat';
-import { FakeLLM, call, say } from '../helpers/fake-llm';
+import { FakeLLM, call, lastUser, say } from '../helpers/fake-llm';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 
 function runtime(fake: FakeLLM, resources?: Resources) {
@@ -47,8 +47,7 @@ describe('ChatRuntime queue', () => {
     const r = runtime(fake);
     rt = r.rt;
     await rt.prompt('fix add');
-    const msgs = fake.requests[1].messages;
-    expect(msgs.at(-1)).toEqual({ role: 'user', content: 'use a loop instead' });
+    expect(lastUser(fake.requests[1])).toBe('use a loop instead');
     expect(users(r.events)).toEqual(['fix add', 'use a loop instead']);
     expect(rt.queued()).toEqual({ steer: [], followUp: [] });
     expect(fake.remaining).toBe(0);
@@ -69,7 +68,7 @@ describe('ChatRuntime queue', () => {
     await rt.prompt('fix add');
     await until(() => r.events.filter((e) => e.t === 'done').length === 2);
     expect(users(r.events)).toEqual(['fix add', 'now add tests']);
-    expect(fake.requests[1].messages.at(-1)!.content).toContain('now add tests');
+    expect(lastUser(fake.requests[1])).toContain('now add tests');
     expect(r.events.some((e) => e.t === 'queue' && e.followUp[0] === 'now add tests')).toBe(true);
   });
 
@@ -125,7 +124,7 @@ describe('ChatRuntime queue', () => {
     const { rt } = runtime(fake);
     rt.remember('$ ls\nmath.js');
     await rt.prompt('what is here?');
-    expect(fake.requests[0].messages.at(-1)!.content).toContain('$ ls\nmath.js\n\nwhat is here?');
+    expect(lastUser(fake.requests[0])).toContain('$ ls\nmath.js\n\nwhat is here?');
   });
 
   test('setResources: the next message is built with the new resources; not while a turn runs', async () => {

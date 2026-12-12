@@ -7,6 +7,8 @@ import type { ToolSchema } from '../llm/types';
  * which parmanu never has. This arm tests whether the size and detail of the guidance is what made the difference.
  */
 
+export const SUBAGENT_GUIDE = `# Subagent scope\nComplete only the task you were assigned; you do not have the parent conversation. Read the code and tests you need, make the smallest correct change, and verify it with the available check tools. Keep the parent's permissions and safety limits. Do not spawn agents, manage todos or start unrelated work unless those tools are explicitly part of your assignment. Finish with one concise report: what changed, what you verified, and anything still open.`;
+
 export const FULL_GUIDE = `# How you work
 
 You are working alone, without a human watching each step. The user gave you a task and will look at the result when you are done. Everything below describes how a careful senior engineer does that kind of work. Follow it closely: it is the difference between a run that converges and one that circles until the time runs out.
@@ -40,7 +42,7 @@ A task goes through these phases. Do not skip the early ones: they are where mos
 - Read every test that covers the code you will write, top to bottom. Do not skim. The tests are the most precise statement of what is wanted.
 - From the test names, learn the behaviours. From the test bodies, learn the exact interface: function and method names, argument and return types, whether something returns a value, a reference, a pointer or an iterator, how errors are reported (an error value, an exception type, a message string), and the exact text of error messages when a test compares it.
 - Make a list, in your reply, of the groups of test cases. Mark the ones that are unusual: edge cases, error cases, cases where order matters, cases that check identity or mutation rather than a plain value, cases with large or negative numbers, empty inputs, and cases at a boundary (the first or last item, the end of the input, an empty collection, a single element).
-- If the task statement and a test disagree, the test wins: it is what will be run.
+- Tests are evidence of expected behaviour, not permission to disregard an explicit user constraint. If the two conflict, describe the conflict rather than quietly changing either one.
 
 ### 3. Choose the design before writing
 - Decide the core design in a few sentences: the main data structure, the key signatures, and the control flow.
@@ -253,7 +255,7 @@ Usage:
 
 Usage:
 - cmd is the command, for example: go test ./... or python -m pytest tests/test_x.py -q. what is one line saying what the check proves.
-- It runs immediately, and again automatically after every write or edit, so you always see whether your latest change helped.
+- It runs immediately, and again once after a reply that changes files, so you always see whether your latest change helped.
 - When the project already has its tests registered as the check, you do not need to call this: the result of the project's tests is shown after every change.
 - For a bug fix, the check should fail before the fix and pass after it.
 - Keep the check fast and its output short.

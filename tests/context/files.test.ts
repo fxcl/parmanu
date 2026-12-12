@@ -64,6 +64,17 @@ describe('selectRuleSections', () => {
     expect(out).not.toContain('# Deployment');
   });
 
+  test('identical rule text keeps the more specific source instead of appearing twice', () => {
+    const duplicated = [
+      { path: '/home/user/.anu/AGENTS.md', scope: 'global' as const, text: 'Use the same rule.\n' },
+      { path: '/repo/AGENTS.md', scope: 'project' as const, text: 'Use the same rule.\n' },
+    ];
+    const out = selectRuleSections(duplicated, [], 1000);
+    expect(out.match(/Use the same rule\./g)).toHaveLength(1);
+    expect(out).toContain('/repo/AGENTS.md');
+    expect(out).not.toContain('/home/user/.anu/AGENTS.md');
+  });
+
   test('keywordsOf drops short words and stopwords', () => {
     expect(keywordsOf('Fix the parser so that it handles CRLF')).toEqual(['parser', 'handles', 'crlf']);
   });

@@ -35,6 +35,15 @@ describe('OpenAIClient', () => {
     expect(r.usage).toEqual({ prompt: 3, completion: 2 });
   });
 
+  test('missing and repeated call ids cannot overwrite another result in a batch', async () => {
+    const tool_calls = [undefined, 'call_0', 'call_0', 'server-id'].map((id) => ({ id, function: { name: 'read', arguments: '{}' } }));
+    const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('m'), fetchFn: fakeFetch([ok({ tool_calls })]) });
+    const ids = (await c.chat({ messages: [] })).toolCalls.map((call) => call.id);
+    expect(new Set(ids).size).toBe(4);
+    expect(ids[1]).toBe('call_0');
+    expect(ids[3]).toBe('server-id');
+  });
+
   test('falls back to parsing tool calls from text', async () => {
     const c = new OpenAIClient({
       baseUrl: 'http://x/v1',
@@ -179,7 +188,23 @@ describe('OpenAIClient', () => {
     const body = seen[0].body;
     expect(body.tools).toBeUndefined();
     expect(body.messages[0].content).toContain('<tool_call>');
+    expect(body.messages[0].content).toContain('Call tools in this format');
     expect(body.messages[2]).toEqual({ role: 'user', content: 'Tool result:\nfile text' });
+  });
+
+  test('tool errors are explicit in both native and text wire formats', async () => {
+    const seen: Seen[] = [];
+    const messages = [
+      { role: 'assistant' as const, content: '', toolCalls: [{ id: 'a', name: 'read', args: { path: 'p' } }] },
+      { role: 'tool' as const, content: 'file not found', toolCallId: 'a', isError: true },
+    ];
+    for (const toolMode of ['native', 'text'] as const) {
+      const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: { ...profileFor('m'), toolMode }, fetchFn: fakeFetch([ok({ content: 'x' })], seen) });
+      await c.chat({ messages, tools: [READ] });
+      const result = seen.at(-1)!.body.messages.at(-1);
+      expect(result.content).toContain('Tool error');
+      expect(result.content).toContain('file not found');
+    }
   });
 
   test('a request can replace the end-of-thinking message', async () => {

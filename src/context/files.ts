@@ -71,7 +71,7 @@ export function loadSkills(root: string, home = homedir(), includeGlobal = true)
       if (!out.has(name)) out.set(name, { name, description: data.description ?? '', path });
     }
   }
-  return [...out.values()];
+  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function skillBody(s: SkillRef): string {
@@ -96,12 +96,21 @@ interface Section {
 
 /** If all rules fit, returns them whole. Otherwise keeps each file's preamble and the best keyword-matching sections, in original order. */
 export function selectRuleSections(rules: RuleFile[], keywords: string[], maxTokens: number): string {
-  const whole = rules.map((r) => `## From ${r.path}\n${r.text.trim()}`).join('\n\n');
+  // Later files are more specific (project root after its ancestors, project after global). Exact duplicates keep that
+  // later source instead of spending the budget saying the same thing twice.
+  const seen = new Set<string>();
+  const unique = [...rules].reverse().filter((r) => {
+    const text = r.text.trim();
+    if (seen.has(text)) return false;
+    seen.add(text);
+    return true;
+  }).reverse();
+  const whole = unique.map((r) => `## From ${r.path}\n${r.text.trim()}`).join('\n\n');
   if (estTokens(whole) <= maxTokens) return whole;
 
   const sections: Section[] = [];
   let order = 0;
-  for (const r of rules) {
+  for (const r of unique) {
     const parts = r.text.split(/\r?\n(?=#{1,6} )/);
     parts.forEach((p, i) => {
       const lower = p.toLowerCase();

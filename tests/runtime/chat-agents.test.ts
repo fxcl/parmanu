@@ -5,7 +5,7 @@ import { HeadlessAsker } from '../../src/ask/asker';
 import { DEFAULT_ENV } from '../../src/config/settings';
 import type { ChatRequest, LLM } from '../../src/llm/types';
 import { type ChatEvent, ChatRuntime } from '../../src/runtime/chat';
-import { FakeLLM, call, say } from '../helpers/fake-llm';
+import { FakeLLM, call, lastUser, say } from '../helpers/fake-llm';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 
 /** The main chat's requests go to `main`, a subagent's to `sub`, so their order does not matter. */
@@ -48,6 +48,8 @@ describe('subagents and todos', () => {
     const runDir = join(root, '.anu', 'runs', rt.state().runId);
     expect(JSON.parse(readFileSync(join(runDir, 'todos.json'), 'utf8'))).toHaveLength(1);
     expect(lastTool(main, 2)).toBe('add is defined in math.js:1');
+    expect(main.requests[1]!.messages.at(-1)!.content).toContain('Finding add');
+    expect(sub.requests.flatMap((r) => r.messages).some((m) => m.content.includes('Finding add'))).toBe(false);
     const subTools = sub.requests[0]!.tools!.map((t) => t.name);
     expect(subTools).toContain('read');
     expect(subTools).not.toContain('task');
@@ -75,7 +77,7 @@ describe('subagents and todos', () => {
     expect(lastTool(main, 1)).toStartWith('Started general-purpose-1 in the background (Count files).');
     for (let i = 0; i < 200 && main.requests.length < 3; i++) await Bun.sleep(10);
     while (rt.busy) await Bun.sleep(10);
-    const report = main.requests[2]!.messages.filter((m) => m.role === 'user').at(-1)!.content;
+    const report = lastUser(main.requests[2]!);
     expect(report).toContain('Background agent general-purpose-1 (Count files) finished. Its report:');
     expect(report).toContain('2 js files');
     expect(rt.agentList()[0]!.state).toBe('done');

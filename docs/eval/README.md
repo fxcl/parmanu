@@ -64,6 +64,22 @@ Useful options:
 
 A run appends to `eval-results/polyglot.jsonl` and skips exercises that already have a result for that config and model, so an interrupted run resumes where it stopped. Delete lines from the file to rerun exercises. Each exercise's prompt, agent output (key redacted), repo and scoring copy are kept under `eval-work/<config>/<model>/<lang>/<exercise>/`.
 
+## Comparing prompt changes
+
+Request structure, budgets, tool errors and compaction continuity are checked by the synthetic tests first. For a real
+A/B, run the same small dev subset before and after a prompt change, with the same model, temperature, context and
+benchmark commit. Keep separate work and result paths so the runner does not skip the second run:
+
+```sh
+anu eval polyglot --bench ../polyglot-benchmark --config anu --model <model> \
+  --only python/two-fer,rust --limit 3 --wall-min 5 \
+  --work /tmp/parmanu-eval-before --results /tmp/parmanu-eval-before.jsonl
+```
+
+Use `-after` paths for the second run. Compare solved, false claims, prompt/completion tokens and wall time; do not run
+the held-out split until the dev result is stable. If the local benchmark, Docker image or model router is unavailable,
+report that the real A/B was not run rather than treating synthetic tests as a quality measurement.
+
 ## Report
 
 ```bash

@@ -11,7 +11,7 @@ import { App, type AppOptions } from '../../src/tui/app';
 import { keybindingsPath } from '../../src/tui/keybindings';
 import { setPalette } from '../../src/tui/style';
 import { LIGHT } from '../../src/tui/theme';
-import { call, say } from '../helpers/fake-llm';
+import { call, lastUser, say } from '../helpers/fake-llm';
 import { FakeTerminal } from '../helpers/fake-term';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 
@@ -77,8 +77,6 @@ function setup(llm: LLM, opts: { env?: Record<string, string>; app?: Partial<App
   return { app, term, rt, env };
 }
 
-const lastUser = (req: ChatRequest) => [...req.messages].reverse().find((m) => m.role === 'user')!.content;
-
 describe('App: messages typed while a turn runs', () => {
   test('Enter steers: the message shows as queued and reaches the model after the step', async () => {
     const g = gated([call('read', { path: 'math.js' }), say('done')]);
@@ -91,7 +89,7 @@ describe('App: messages typed while a turn runs', () => {
     expect(term.text()).toContain('Enter steers');
     g.release();
     await until(() => !rt.busy && term.text().includes('done'));
-    expect(g.requests[1]!.messages.at(-1)).toEqual({ role: 'user', content: 'use a loop' });
+    expect(lastUser(g.requests[1]!)).toBe('use a loop');
     expect(term.text()).toContain('> use a loop');
     expect(term.text()).not.toContain('steer: use a loop');
     app.quit();

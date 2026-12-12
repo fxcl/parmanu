@@ -1,7 +1,24 @@
 import type { ToolCall } from './types';
 
 let counter = 0;
-const nextId = () => `call_text_${++counter}`;
+/** A per-process prefix keeps generated ids apart from old ids in a resumed session. */
+const PREFIX = Math.random().toString(36).slice(2, 8);
+const nextId = () => `call_text_${PREFIX}_${++counter}`;
+
+/** Some compatible servers omit or reuse ids. Reserve all supplied ids before assigning any local ones. */
+export function uniqueCallIds(calls: ToolCall[]): ToolCall[] {
+  const reserved = new Set(calls.map((c) => c.id));
+  const seen = new Set<string>();
+  return calls.map((c) => {
+    if (c.id && !seen.has(c.id)) {
+      seen.add(c.id);
+      return c;
+    }
+    let id = nextId();
+    while (reserved.has(id)) id = nextId();
+    return { ...c, id };
+  });
+}
 
 function toCall(obj: unknown): ToolCall | null {
   if (!obj || typeof obj !== 'object') return null;

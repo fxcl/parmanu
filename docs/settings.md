@@ -63,6 +63,9 @@ The chat and `anu -p` start with these settings: the ones from the run that solv
 | `ANU_LOOP` | `0` | looped episodes: short passes that restart from the current code and a note after failed checks (`1` turns them on) |
 | `ANU_RACE` | `0` | a second model slot races a whole-file rewrite (needs a server with 2 slots) |
 
+Each mode states the same authority and trust boundary. `full` keeps one workflow guide rather than repeating the short
+method inside it; subagents always use their narrower scope guide.
+
 Finer controls for those switches, for tuning and evals:
 
 | Variable | Default | Meaning |

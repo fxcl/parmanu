@@ -9,7 +9,7 @@ import { Hooks } from '../../src/ext/hooks';
 import { ExtHost } from '../../src/ext/host';
 import type { LLM } from '../../src/llm/types';
 import { type ChatEvent, ChatRuntime } from '../../src/runtime/chat';
-import { FakeLLM, call, say } from '../helpers/fake-llm';
+import { FakeLLM, call, lastUser, say } from '../helpers/fake-llm';
 import { hookScript } from '../helpers/hooks';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 
@@ -77,8 +77,7 @@ export default function (parmanu) {
     const ctx = hookScript('process.stdout.write("branch is main");');
     const { rt } = runtime(fake, { table: { SessionStart: one(start), UserPromptSubmit: one(ctx) } });
     await rt.prompt('hello');
-    const user = fake.requests[0].messages.filter((m) => m.role === 'user').at(-1)!;
-    expect(user.content).toContain('hello\n\nsource=startup\n\nbranch is main');
+    expect(lastUser(fake.requests[0])).toContain('hello\n\nsource=startup\n\nbranch is main');
   });
 
   test('a Stop hook that blocks sends the agent back once, then lets it stop', async () => {

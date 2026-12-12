@@ -4,7 +4,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { changedFiles, fileAtRef, git, revertFiles } from '../git/git';
+import { Interrupted } from '../llm/abortable';
 import { InfraError } from '../llm/client';
+import type { ChatRequest } from '../llm/types';
 import { countLine, testAhead, testCount } from './testcount';
 import { atCheckpoint, restoreCheckpoint, takeCheckpoint } from './checkpoint';
 import { Thrash, THRASH_NOTE } from './thrash';
@@ -14,6 +16,7 @@ import { BUG_NOTE, DESIGN, DESIGN_SYSTEM, designMessage, designRequest, parseDes
 import { schemasFor } from './schemas';
 import { projectRun, tail } from './checks';
 import { diffNow, harnessFacts, readIn } from './facts';
+import { estimateTotalTokens, fitRequestToWindow, requestMetadata } from './request';
 import type { State } from './state';
 
 /** When whole-file rewrites have stopped getting closer, puts the closest version back and pauses rewrites of it. */
@@ -71,22 +74,26 @@ export async function loopPass(a: State): Promise<void> {
   const looper = a.looper!;
   const before = session.tokens();
   let note = '';
-  try {
-    const r = await deps.llm.chat({
-      messages: [...session.messages, { role: 'user', content: LOOP_REQUEST(looper.note) }],
-      tools: schemasFor(deps),
-      maxTokens: LOOP.noteTokens,
-      think: false,
-      timeoutMs: Math.max(30_000, Math.min(120_000, a.deadline - Date.now())),
-    });
-    note = r.toolCalls.length ? '' : r.content.trim();
-  } catch (e) {
-    // Out of time is not a broken server: the next turn ends the run normally.
-    if (e instanceof InfraError && Date.now() < a.deadline) throw e;
+  const request = fitRequestToWindow({
+    messages: [...session.messages, { role: 'user', content: LOOP_REQUEST(looper.note) }],
+    tools: schemasFor(deps),
+    maxTokens: LOOP.noteTokens,
+    think: false,
+    timeoutMs: Math.max(30_000, Math.min(120_000, a.deadline - Date.now())),
+  }, a.budget.window);
+  if (estimateTotalTokens(request) <= a.budget.window) {
+    try {
+      const r = await deps.llm.chat(request);
+      note = r.toolCalls.length ? '' : r.content.trim();
+    } catch (e) {
+      if (e instanceof Interrupted) throw e;
+      // Out of time is not a broken server: the next turn ends the run normally.
+      if (e instanceof InfraError && Date.now() < a.deadline) throw e;
+    }
   }
   if (!note) {
     const failing = a.lastCheck ? tail(a.lastCheck.output, 600) : '';
-    note = `${looper.note || '## Ruled out\n(nothing recorded)'}\n\n(No note was written at the end of pass ${looper.pass}.) Latest check output:\n${failing}`;
+    note = `(No note was written at the end of pass ${looper.pass}.) Latest check output:\n${failing}\n\nPrevious pass note:\n${looper.note || '(none)'}`;
   }
   looper.note = clipNote(note);
 
@@ -121,7 +128,7 @@ export async function loopPass(a: State): Promise<void> {
   a.loops.mark = null;
   looper.begin(session.tokens());
   a.deep = true;
-  deps.ledger.append('loop_pass', { pass: looper.pass, turn: a.turn, tokensBefore: before, after: session.tokens(), restored, escalated: escalate, noteChars: looper.note.length });
+  deps.ledger.append('loop_pass', { pass: looper.pass, turn: a.turn, tokensBefore: before, after: session.tokens(), requestEst: requestMetadata(request).totalTokens, restored, escalated: escalate, noteChars: looper.note.length });
 }
 
 /**
@@ -211,38 +218,43 @@ export async function designPass(a: State): Promise<boolean> {
   const before = session.tokens();
   d.begin(a.turn);
   // Tracked changes and the files the agent wrote; untracked build output stays where it is.
-  const wrote = new Set(a.ctx.edits.filter((e) => e.ok).map((e) => e.path.replaceAll('\\', '/')));
+  const wrote = new Set([...a.written, ...a.ctx.edits.filter((e) => e.ok).map((e) => e.path.replaceAll('\\', '/'))]);
   const tracked = new Set(git(root, ['diff', '--name-only', a.base]).out.split('\n').map((f) => f.trim()).filter(Boolean));
   const mine = changedFiles(root, a.base).filter((f) => tracked.has(f) || wrote.has(f));
   const files = mine.map((f) => ({ path: f, content: readIn(root)(f) }));
   const checkTail = a.lastCheck ? tail(a.lastCheck.output, DESIGN.checkChars) : '';
   let designs: ReturnType<typeof parseDesigns> = null;
-  try {
-    const r = await deps.llm.chat({
-      messages: [
-        { role: 'system', content: DESIGN_SYSTEM },
-        {
-          role: 'user',
-          content: designRequest({
-            task: a.packet,
-            tests: testFiles(root, a.base, DESIGN.testChars),
-            code: codeView(files, git(root, ['diff', a.base]).out),
-            checkTail,
-            rejected: d.rejected,
-          }),
-        },
-      ],
-      maxTokens: DESIGN.maxTokens,
-      think: true,
-      thinkBudget: DESIGN.thinkBudget,
-      timeoutMs: Math.max(30_000, Math.min(180_000, a.deadline - Date.now())),
-    });
-    designs = parseDesigns(r.content);
-  } catch (e) {
-    if (e instanceof InfraError && Date.now() < a.deadline) throw e;
+  const request: ChatRequest = {
+    messages: [
+      { role: 'system', content: DESIGN_SYSTEM },
+      {
+        role: 'user',
+        content: designRequest({
+          task: a.packet,
+          tests: testFiles(root, a.base, DESIGN.testChars),
+          code: codeView(files, git(root, ['diff', a.base]).out),
+          checkTail,
+          rejected: d.rejected,
+        }),
+      },
+    ],
+    maxTokens: DESIGN.maxTokens,
+    think: true,
+    thinkBudget: DESIGN.thinkBudget,
+    timeoutMs: Math.max(30_000, Math.min(180_000, a.deadline - Date.now())),
+  };
+  const meta = requestMetadata(request);
+  if (meta.totalTokens <= a.budget.window) {
+    try {
+      const r = await deps.llm.chat(request);
+      designs = parseDesigns(r.content);
+    } catch (e) {
+      if (e instanceof Interrupted) throw e;
+      if (e instanceof InfraError && Date.now() < a.deadline) throw e;
+    }
   }
   if (!designs) {
-    deps.ledger.append('design_switch', { n: d.count, turn: a.turn, ok: false });
+    deps.ledger.append('design_switch', { n: d.count, turn: a.turn, ok: false, ...(meta.totalTokens > a.budget.window ? { skipped: 'window' } : {}) });
     return false;
   }
   if (designs.bug) {
@@ -261,6 +273,7 @@ export async function designPass(a: State): Promise<boolean> {
     writeFileSync(abs, f.content);
   }
   revertFiles(root, a.base, mine);
+  for (const f of mine) a.written.delete(f);
   a.thrash = new Thrash();
   const view = designMessage({
     n: d.count,

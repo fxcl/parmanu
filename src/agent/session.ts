@@ -16,19 +16,20 @@ export type SessionRecord =
   | { k: 'msg'; m: Message }
   | { k: 'rebase'; head: Message[]; keepFrom: number; reason: string; tokensBefore: number }
   | { k: 'truncate'; count: number; reason: string }
-  | { k: 'usage'; prompt: number; count: number }
+  | { k: 'usage'; prompt: number; count: number; unpersisted?: number }
   | { k: 'state'; data: Record<string, unknown> }
   | { k: 'base'; messages: Message[]; reason: string; tokensBefore: number };
 
 /** About 3.2 characters per token for code and logs; slightly high on purpose, so budgets err on the safe side. */
 export const estimate = (m: Message) =>
-  Math.ceil((m.content.length + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0)) / 3.2) + 6;
+  Math.ceil((m.content.length + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0)) / 3.2) + 6 + 1024 * (m.images?.length ?? 0);
 
 export class Session {
   messages: Message[] = [];
   /** Prompt tokens the server counted for the first `measuredCount` messages. */
   private measured = 0;
   private measuredCount = 0;
+  private unpersisted?: number;
   meta: Extract<SessionRecord, { k: 'meta' }> | null = null;
   state: Record<string, unknown> = {};
   compactions = 0;
@@ -87,12 +88,17 @@ export class Session {
     }
   }
 
-  /** Records the server's prompt-token count for the request that was just sent. */
-  observe(promptTokens: number, count: number): void {
+  /**
+   * Records the server's prompt-token count for the request that was just sent. `unpersistedTokens` is the part the
+   * request added outside the stored messages (tool schemas and current harness state); Session.tokens stays a measure
+   * of the conversation, while the request budget accounts for the whole call.
+   */
+  observe(promptTokens: number, count: number, unpersistedTokens?: number): void {
     if (promptTokens <= 0) return;
     this.measured = promptTokens;
+    this.unpersisted = unpersistedTokens;
     this.measuredCount = count;
-    this.write({ k: 'usage', prompt: promptTokens, count });
+    this.write({ k: 'usage', prompt: promptTokens, count, ...(unpersistedTokens !== undefined ? { unpersisted: unpersistedTokens } : {}) });
   }
 
   setState(data: Record<string, unknown>): void {
@@ -101,10 +107,12 @@ export class Session {
   }
 
   /** Prompt tokens the current conversation would take: the server's last count plus an estimate of what was added. */
-  tokens(): number {
-    const known = this.measuredCount <= this.messages.length ? this.measured : 0;
+  tokens(requestOnly?: { tools: number; harness: number }): number {
+    // Old usage records include the tools but do not break out their cost. Do not add them twice.
+    const extra = (requestOnly?.tools ?? 0) + (requestOnly?.harness ?? 0);
+    const known = this.measuredCount <= this.messages.length ? Math.max(0, this.measured - (this.unpersisted ?? requestOnly?.tools ?? 0)) : 0;
     const from = known ? this.measuredCount : 0;
-    let n = known;
+    let n = known + extra;
     for (let i = from; i < this.messages.length; i++) n += estimate(this.messages[i]);
     return n;
   }
@@ -142,6 +150,7 @@ export class Session {
         }
       } else if (r.k === 'usage') {
         s.measured = r.prompt;
+        s.unpersisted = r.unpersisted;
         s.measuredCount = r.count;
       } else if (r.k === 'state') s.state = { ...s.state, ...r.data };
     }

@@ -1,5 +1,6 @@
 import { ContextOverflowError, InfraError } from './client';
 import { isContextOverflow } from './errors';
+import { uniqueCallIds } from './toolparse';
 import type { Delta } from './stream';
 import { bodyText } from './transport';
 import type { ChatRequest, ChatResult, LLM, Message, ToolCall } from './types';
@@ -43,7 +44,7 @@ export class AnthropicClient implements LLM {
     for (const m of messages) {
       if (m.role === 'system') continue;
       if (m.role === 'tool') {
-        push('user', [{ type: 'tool_result', tool_use_id: m.toolCallId ?? '', content: m.content }]);
+        push('user', [{ type: 'tool_result', tool_use_id: m.toolCallId ?? '', content: m.content, ...(m.isError ? { is_error: true } : {}) }]);
       } else if (m.role === 'assistant' && m.toolCalls?.length) {
         const kept = this.thinking.get(m.toolCalls[0]!.id);
         if (!kept) thinkingIntact = false;
@@ -93,8 +94,8 @@ export class AnthropicClient implements LLM {
     const cut = json?.stop_reason === 'max_tokens';
     let toolCalls: ToolCall[] = content
       .filter((b) => b.type === 'tool_use')
-      .map((b) => ({ id: String(b.id), name: String(b.name), args: (b.input ?? {}) as Record<string, unknown> }));
-    if (cut) toolCalls = [];
+      .map((b) => ({ id: typeof b.id === 'string' ? b.id : '', name: String(b.name), args: (b.input ?? {}) as Record<string, unknown> }));
+    toolCalls = cut ? [] : uniqueCallIds(toolCalls);
     const thinkingBlocks = content.filter((b) => b.type === 'thinking' || b.type === 'redacted_thinking');
     if (toolCalls.length && thinkingBlocks.length) this.thinking.set(toolCalls[0]!.id, thinkingBlocks);
     const u = json?.usage ?? {};

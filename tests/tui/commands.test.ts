@@ -408,15 +408,17 @@ describe('/context, /cost, /doctor and /init', () => {
       toolCount: 12,
       messages: 500,
       messageCount: 4,
+      harness: 200,
       files: [{ path: '/r/AGENTS.md', tokens: 40 }],
     });
     await runCommand('/context', h);
     const text = notes.at(-1)!;
-    expect(text).toContain('Context: about 3,000 of 10,000 tokens (30%)');
-    expect(text).toContain(`[${'█'.repeat(9)}${'░'.repeat(21)}]`);
+    expect(text).toContain('Context: about 3,200 of 10,000 tokens (32%)');
+    expect(text).toContain(`[${'█'.repeat(10)}${'░'.repeat(20)}]`);
     expect(text).toContain('tools (12)');
     expect(text).toContain('messages (4)');
-    expect(text).toContain('free              7,000');
+    expect(text).toContain('harness state    200');
+    expect(text).toContain('free              6,800');
     expect(text).toContain('The server counted 2,100 prompt tokens on the last request.');
     expect(text).toContain('/r/AGENTS.md  40');
   });

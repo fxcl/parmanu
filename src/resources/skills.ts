@@ -59,7 +59,7 @@ export function discoverSkills(o: DiscoverOpts): { skills: Skill[]; warnings: st
       if (!out.has(name)) out.set(name, { name, description: data.description, path, body: body.trim() });
     }
   }
-  return { skills: [...out.values()], warnings };
+  return { skills: [...out.values()].sort((a, b) => a.name.localeCompare(b.name)), warnings };
 }
 
 /** The part of the system prompt that lists the skills; empty when there are none. */

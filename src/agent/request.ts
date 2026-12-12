@@ -1,0 +1,104 @@
+/** One request, assembled from the stored prefix and the state that is true right now. */
+
+import { createHash } from 'node:crypto';
+import type { ChatRequest, Message, ToolSchema } from '../llm/types';
+import { turnFacts } from './facts';
+import { estimate, shrinkToolResults } from './session';
+import { schemasFor } from './schemas';
+import type { State } from './state';
+
+const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
+
+const messagesTokens = (ms: Message[]) => ms.reduce((n, m) => n + estimate(m), 0);
+const toolsTokens = (tools: ToolSchema[] | undefined) =>
+  tools?.length ? Math.ceil(JSON.stringify(tools).length / 3.2) + 6 * tools.length : 0;
+
+/** The input side of a request: every message, picture, tool call and tool schema. */
+export function estimateInputTokens(req: ChatRequest): number {
+  return messagesTokens(req.messages) + toolsTokens(req.tools);
+}
+
+/** Thinking is part of the output reserve; Anthropic also asks for a little room beyond it. */
+function estimateOutputTokens(req: ChatRequest): number {
+  if (req.think === false) return req.maxTokens ?? 0;
+  return Math.max(req.maxTokens ?? 0, (req.thinkBudget ?? 0) + (req.thinkBudget ? 1024 : 0));
+}
+
+export function estimateTotalTokens(req: ChatRequest): number {
+  return estimateInputTokens(req) + estimateOutputTokens(req);
+}
+
+interface RequestSection {
+  id: string;
+  tokens: number;
+}
+
+interface RequestMetadata {
+  systemHash: string;
+  toolsHash: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  sections: RequestSection[];
+}
+
+/** What a request cost and which stable parts it used, for the ledger and /context. */
+export function requestMetadata(req: ChatRequest, context?: Message): RequestMetadata {
+  const system = req.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+  const inputTokens = estimateInputTokens(req);
+  const outputTokens = estimateOutputTokens(req);
+  const tools = toolsTokens(req.tools);
+  const harness = context ? estimate(context) : 0;
+  return {
+    systemHash: hash(system),
+    toolsHash: hash(JSON.stringify(req.tools ?? [])),
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+    sections: [
+      { id: 'history', tokens: inputTokens - tools - harness },
+      { id: 'tools', tokens: tools },
+      ...(harness ? [{ id: 'harness', tokens: harness }] : []),
+    ],
+  };
+}
+
+/** Shrink only old tool results, never the stored prefix, until an auxiliary request fits or cannot shrink more. */
+export function fitRequestToWindow(req: ChatRequest, window: number): ChatRequest {
+  let messages = req.messages;
+  let maxChars = 8000;
+  while (estimateTotalTokens({ ...req, messages }) > window && maxChars >= 400) {
+    messages = shrinkToolResults(messages, maxChars, 1);
+    maxChars = Math.floor(maxChars / 2);
+  }
+  return { ...req, messages };
+}
+
+export type TurnRequestOptions = Omit<ChatRequest, 'messages' | 'tools'>;
+
+export interface BuiltTurnRequest {
+  request: ChatRequest;
+  /** Input tokens that are not in Session.messages: the current harness state and the tool schemas. */
+  unpersistedTokens: number;
+  /** The request-only parts, kept separate so an old usage record can discount only what it counted. */
+  requestOnly: { tools: number; harness: number };
+  metadata: RequestMetadata;
+}
+
+/**
+ * The normal turn request. The stored messages stay byte for byte as the cached prefix; current state is said once,
+ * at the end, and is rebuilt next turn instead of accumulating in the history.
+ */
+export function buildTurnRequest(a: State, opts: TurnRequestOptions): BuiltTurnRequest {
+  const context: Message = { role: 'user', content: turnFacts(a) };
+  const request: ChatRequest = { messages: [...a.session.messages, context], tools: schemasFor(a.deps), ...opts };
+  const metadata = requestMetadata(request, context);
+  const section = (id: string) => metadata.sections.find((s) => s.id === id)?.tokens ?? 0;
+  const requestOnly = { tools: section('tools'), harness: section('harness') };
+  return {
+    request,
+    unpersistedTokens: requestOnly.tools + requestOnly.harness,
+    requestOnly,
+    metadata,
+  };
+}

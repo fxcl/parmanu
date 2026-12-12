@@ -10,7 +10,7 @@ import { ChatRuntime } from '../../src/runtime/chat';
 import { App } from '../../src/tui/app';
 import { setPalette } from '../../src/tui/style';
 import { LIGHT } from '../../src/tui/theme';
-import { FakeLLM, say } from '../helpers/fake-llm';
+import { FakeLLM, lastUser, say } from '../helpers/fake-llm';
 import { FakeTerminal } from '../helpers/fake-term';
 import { handle } from '../helpers/mcp-server';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
@@ -92,7 +92,7 @@ describe('App: MCP servers', () => {
     await until(() => term.text().includes('missing file'));
     term.send('/mcp__docs__review math.js speed\r');
     await until(() => !rt.busy && term.text().includes('reviewed'));
-    const user = fake.requests[0]!.messages.filter((m) => m.role === 'user').at(-1)!.content;
+    const user = lastUser(fake.requests[0]!);
     expect(user).toContain('Review math.js for speed.');
     term.send('/mcp reconnect docs\r');
     await until(() => term.text().includes('Reconnected docs: 2 tools.'));

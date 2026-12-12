@@ -10,6 +10,7 @@ import { profileFor } from '../../src/llm/profiles';
 import type { ChatRequest, ChatResult, LLM, Message } from '../../src/llm/types';
 import { Session, estimate } from '../../src/agent/session';
 import { newState } from '../../src/agent/state';
+import { estimateTotalTokens } from '../../src/agent/request';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 
 const MARK = '# Handover note from earlier in this run\n';
@@ -67,16 +68,16 @@ async function compactOnce(window: number, messages: Message[], reply: () => Pro
 describe('compaction', () => {
   test('the request makes room for the previous note it carries: the conversation, the note and the reply fit the window', async () => {
     // A window the cut-down conversation fits in only while the previous note is left out of the count.
-    const { ask } = await compactOnce(6500, compacted(LONG_NOTE, 30_000), async () => NEW_NOTE);
+    const { ask } = await compactOnce(8100, compacted(LONG_NOTE, 30_000), async () => NEW_NOTE);
     expect(ask.messages.at(-1)!.content).toContain('previous handover note');
     expect(ask.messages.at(-1)!.content.endsWith(`:\n\n${LONG_NOTE}`)).toBe(true);
-    expect(tokens(ask.messages) + ask.maxTokens!).toBeLessThanOrEqual(6500);
+    expect(estimateTotalTokens(ask)).toBeLessThanOrEqual(8100);
   });
 
   test('when the old tool results cannot be cut down far enough for the previous note, the request goes without it and still fits', async () => {
-    const { ask } = await compactOnce(5600, compacted(LONG_NOTE, 30_000), async () => NEW_NOTE);
+    const { ask } = await compactOnce(6000, compacted(LONG_NOTE, 30_000), async () => NEW_NOTE);
     expect(ask.messages.at(-1)!.content).not.toContain('previous handover note');
-    expect(tokens(ask.messages) + ask.maxTokens!).toBeLessThanOrEqual(5600);
+    expect(estimateTotalTokens(ask)).toBeLessThanOrEqual(6000);
   });
 
   test('when the request does not fit either way, the previous note is still carried', async () => {
@@ -123,6 +124,7 @@ describe('compaction', () => {
     expect(text).toContain('## Task status\nadd() subtracts.');
     expect(text.endsWith('## Next steps\nEdit math.js line 2.')).toBe(true);
     expect(text).toContain('was cut here');
-    expect(text.length).toBeLessThan(5000);
+    const carried = text.slice(text.indexOf('drop what is done:\n\n') + 'drop what is done:\n\n'.length);
+    expect(carried.length).toBeLessThan(4200);
   });
 });

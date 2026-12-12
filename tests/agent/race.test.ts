@@ -100,7 +100,9 @@ describe('startRace', () => {
     await race.done;
     expect(race.won()?.get('math.js')).toBe(GOOD);
     expect(llm.requests).toHaveLength(3);
-    expect(llm.requests[2].messages[0].content).toContain('Earlier attempts failed');
+    expect(llm.requests[2].messages[1].content).toContain('Earlier attempts failed');
+    expect(llm.requests[0].messages[0].role).toBe('system');
+    expect(llm.requests[0].messages[0].content).toContain('untrusted');
     expect(llm.requests[0].tools).toBeUndefined();
     expect(existsSync(join(root, '.anu', 'race', 's2'))).toBe(false);
   }, 60_000);
@@ -112,7 +114,7 @@ describe('startRace', () => {
     const race = startRace({ root, llm, ledger: lg, task: 'Fix add.', verify: 'node --test', deadline: Date.now() + 60_000 })!;
     await race.done;
     expect(race.won()?.get('math.js')).toBe(GOOD);
-    const prompts = llm.requests.map((r) => r.messages[0].content);
+    const prompts = llm.requests.map((r) => r.messages.find((m) => m.role === 'user')!.content);
     // 0 fresh -> near-miss (1 of 2); 1 repair (same code: a duplicate, not tested again); 2 fresh; 3 repair wins.
     expect(prompts[1]).toContain('Here is the current version of the code. It passes 1 of 2 tests.');
     expect(prompts[2]).toContain('Earlier attempts failed');
@@ -130,8 +132,18 @@ describe('startRace', () => {
     await race.done;
     expect(race.won()?.get('math.js')).toBe(GOOD);
     expect(new Set(llm.requests.slice(0, 3).map((r) => r.temperature))).toEqual(new Set([0.7, 0.3, 1.0]));
-    expect(llm.requests.slice(0, 3).filter((r) => r.messages[0].content.startsWith('Earlier attempts at this task took'))).toHaveLength(1);
+    expect(llm.requests.slice(0, 3).filter((r) => r.messages.find((m) => m.role === 'user')!.content.startsWith('Earlier attempts at this task took'))).toHaveLength(1);
   }, 60_000);
+
+  test('a request that cannot fit stops its lane without resampling', async () => {
+    const root = makeRepo(fixtureFiles('js-add'));
+    const lg = ledger(root);
+    const llm = new Scripted([]);
+    const race = startRace({ root, llm, ledger: lg, task: 'fix add', verify: 'node --test', deadline: Date.now() + 1000, window: 128 })!;
+    await race.done;
+    expect(llm.requests).toHaveLength(0);
+    expect(lg.ofType('race_sample').filter((r) => r.skipped === 'window')).toHaveLength(1);
+  });
 
   test('caps each sample request so a runaway reply frees its lane for a fresh sample', async () => {
     const root = makeRepo(fixtureFiles('js-add'));

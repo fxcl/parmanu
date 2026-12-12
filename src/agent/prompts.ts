@@ -3,7 +3,8 @@
 import { homedir } from 'node:os';
 import { keywordsOf, loadRules, selectRuleSections } from '../context/files';
 import type { ToolSchema } from '../llm/types';
-import { systemPrompt } from './prompt';
+import { AUTHORITY, promptSections, type PromptSection } from './prompt';
+import { SUBAGENT_GUIDE } from './fullprompt';
 import { modeOf, schemasFor } from './schemas';
 import type { AgentDeps } from './state';
 
@@ -16,12 +17,27 @@ function rulesFor(deps: AgentDeps, task: string): string {
   return rules.length ? selectRuleSections(rules, keywordsOf(task), 1500) : '';
 }
 
+/** The system message as named sections, so its order, source and budget can be checked before joining. */
+function systemSections(deps: AgentDeps, task: string): PromptSection[] {
+  const opts = {
+    lookup: Boolean(deps.lib) && (!deps.only || deps.only.includes('lookup')),
+    long: modeOf(deps) === 'long',
+    full: modeOf(deps) === 'full',
+    subagent: deps.role === 'subagent',
+  };
+  const sections: PromptSection[] = deps.system?.replace !== undefined
+    ? [{ id: 'replacement', source: 'chat', text: deps.system.replace }]
+    : promptSections(rulesFor(deps, task), opts);
+  if (deps.role === 'subagent' && deps.system?.replace !== undefined) {
+    sections.push({ id: 'subagent-scope', source: 'builtin', text: `${AUTHORITY}\n\n${SUBAGENT_GUIDE}` });
+  }
+  if (deps.system?.append) sections.push({ id: 'append', source: 'chat', text: deps.system.append });
+  return sections;
+}
+
 /** The system message: the built-in prompt or the chat's replacement, then anything the chat appends. */
 export function systemFor(deps: AgentDeps, task: string): string {
-  const base =
-    deps.system?.replace ??
-    systemPrompt(rulesFor(deps, task), { lookup: Boolean(deps.lib), long: modeOf(deps) === 'long', full: modeOf(deps) === 'full' });
-  return deps.system?.append ? `${base}\n\n${deps.system.append}` : base;
+  return systemSections(deps, task).map((s) => s.text).join('\n\n');
 }
 
 /** What the next request starts with, for /context: the system message and the tool schemas. */

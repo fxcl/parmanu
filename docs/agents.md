@@ -13,7 +13,9 @@ back; `/new` starts with none.
 ## Subagents
 
 A subagent works in its own context window and returns one report, so a search through many files or a side job does
-not fill the conversation. It does not see the conversation: the model writes the whole job into the task's prompt.
+not fill the conversation. It does not see the conversation: the model writes the whole job into the task's prompt. It
+also gets a narrower system prompt: scope, safety, verification and the report format, without the main agent's
+todo/subagent workflow.
 
 - **In the foreground** the model waits for the report. The transcript shows `▸ explore agent: Find the parser` when it
   starts and `✓ … finished (12s)` when it ends. Esc stops the turn and the subagents it waits on.

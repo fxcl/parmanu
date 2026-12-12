@@ -84,6 +84,17 @@ describe('AnthropicClient', () => {
     ]);
   });
 
+  test('a failed tool result carries is_error without changing its content', async () => {
+    queue.push({ body: { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } } });
+    await client().chat({
+      messages: [
+        { role: 'assistant', content: '', toolCalls: [{ id: 'old', name: 'read', args: {} }] },
+        { role: 'tool', toolCallId: 'old', content: 'file not found', isError: true },
+      ],
+    });
+    expect(bodies.at(-1).messages[1].content).toEqual([{ type: 'tool_result', tool_use_id: 'old', content: 'file not found', is_error: true }]);
+  });
+
   test('thinking is off for think:false, and when a tool-use turn lost its thinking blocks (a resumed session)', async () => {
     queue.push({ body: { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } } });
     await client().chat({ messages: [{ role: 'user', content: 'x' }], thinkBudget: 2048, think: false, temperature: 0.5 });

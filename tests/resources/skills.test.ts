@@ -29,8 +29,8 @@ describe('skills', () => {
   test('trusted: .anu/skills first, then project folders, then parmanu home, then global; bad ones warn', () => {
     const s = setup();
     const { skills, warnings } = discoverSkills({ env: s.env, root: s.root, trusted: true, includeGlobal: true, home: s.home });
-    expect(skills.map((k) => k.name)).toEqual(['tidy', 'review', 'notes']);
-    expect(skills[0]).toMatchObject({ description: 'Tidy the code (project parmanu)', body: 'Remove dead code.' });
+    expect(skills.map((k) => k.name)).toEqual(['notes', 'review', 'tidy']);
+    expect(skills.find((k) => k.name === 'tidy')).toMatchObject({ description: 'Tidy the code (project parmanu)', body: 'Remove dead code.' });
     expect(warnings.some((w) => w.includes('"Bad_Name" must be lowercase'))).toBe(true);
     expect(warnings.some((w) => w.includes('nodesc') && w.includes('no description'))).toBe(true);
   });
@@ -55,7 +55,7 @@ describe('skills', () => {
     expect(tool.schema.name).toBe('skill');
     expect(await tool.run({ name: 'review' }, {} as ToolContext)).toBe('Read the diff.');
     await expect(tool.run({ name: 'nope' }, {} as ToolContext)).rejects.toThrow('unknown skill: nope');
-    const msg = skillMessage(skills[1]!, 'only src/');
+    const msg = skillMessage(skills.find((k) => k.name === 'review')!, 'only src/');
     expect(msg.startsWith('Use the skill "review"')).toBe(true);
     expect(msg).toContain('Read the diff.');
     expect(msg.endsWith('\n\nonly src/')).toBe(true);

@@ -1,12 +1,14 @@
 /** Compaction: the conversation is summarized into a handover note and rebased onto it. */
 
 import { repoOverview } from '../brief/workingset';
+import { Interrupted } from '../llm/abortable';
 import { ContextOverflowError, InfraError } from '../llm/client';
-import type { Message } from '../llm/types';
+import type { ChatRequest, Message } from '../llm/types';
 import { estimate, lastTurn, shrinkToolResults, type Session } from './session';
 import { COMPACT_REQUEST, taskMessage } from './prompt';
 import { schemasFor } from './schemas';
 import { FACTS_HEADING, harnessFacts } from './facts';
+import { estimateInputTokens, estimateTotalTokens, type BuiltTurnRequest } from './request';
 import type { State } from './state';
 
 /** The marker the head message carries before its handover note; the next summary reads the previous note back by it. */
@@ -58,8 +60,18 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
   // The compaction request itself has to fit, the previous note it carries included: the old tool results are cut
   // down until conversation, request and reply fit the window. What is kept free is never less than the reserve.
   const est = (ms: Message[]) => ms.reduce((n, m) => n + estimate(m), 0);
-  const request = (text: string) => estimate({ role: 'user', content: text }) + NOTE_TOKENS;
-  const room = Math.max(RESERVE, request(ask + carry));
+  const tools = schemasFor(deps);
+  const chatRequest = (ms: Message[], text: string): ChatRequest => ({
+    messages: [...ms, { role: 'user', content: text }],
+    tools,
+    maxTokens: NOTE_TOKENS,
+    think: false,
+  });
+  // Tools and the request itself are part of what has to fit; RESERVE remains the minimum kept free.
+  const inputOf = (ms: Message[]) => estimateInputTokens({ messages: ms, tools });
+  const requestBefore = inputOf(session.messages);
+  const room = Math.max(RESERVE, estimateTotalTokens(chatRequest([], ask + carry)));
+  const bareRoom = Math.max(RESERVE, estimateTotalTokens(chatRequest([], ask)));
   let msgs = session.messages;
   let maxChars = 8000;
   while (est(msgs) + room > budget.window && maxChars >= 400) {
@@ -69,15 +81,16 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
   // The previous note is left out only when that is what makes the request fit: the summary is then written from
   // the conversation alone. A conversation that cannot be cut down far enough either way goes out as it is, as it
   // always did, and takes the note along.
-  if (carry && est(msgs) + room > budget.window && est(msgs) + Math.max(RESERVE, request(ask)) <= budget.window) carry = '';
+  if (carry && est(msgs) + room > budget.window && est(msgs) + bareRoom <= budget.window) carry = '';
   let note = '';
   try {
     // Same tools as the run, so the cached prompt prefix stays valid and only the request is new.
-    const r = await deps.llm.chat({ messages: [...msgs, { role: 'user', content: ask + carry }], tools: schemasFor(deps), maxTokens: NOTE_TOKENS, think: false });
+    const r = await deps.llm.chat(chatRequest(msgs, ask + carry));
     note = r.content.trim();
   } catch (e) {
     // The note is a nicety; the conversation is what has to shrink. When the server's window is smaller than the
     // estimate, even the request for the note does not fit: the conversation is cut down without it.
+    if (e instanceof Interrupted) throw e;
     if (e instanceof InfraError && !(e instanceof ContextOverflowError)) throw e;
   }
   // Nothing new was written: the previous note still says more about the work than nothing would.
@@ -96,12 +109,13 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
     },
   ];
   session.rebase(head, keepTokens < budget.window * 0.15 ? keep : [], `compact-${reason}`, before);
-  deps.ledger.append('compact', { reason, before, after: session.tokens(), turn: a.turn });
+  deps.ledger.append('compact', { reason, before, after: session.tokens(), requestBefore, requestAfter: inputOf(session.messages), turn: a.turn });
 }
 
-export async function maybeCompact(a: State, level: 'soft' | 'hard'): Promise<void> {
-  const t = a.session.tokens();
+export async function maybeCompact(a: State, level: 'soft' | 'hard', built: BuiltTurnRequest): Promise<void> {
+  const t = a.session.tokens(built.requestOnly);
+  const total = t + built.metadata.outputTokens;
   if (level === 'soft' && (t <= a.budget.soft || a.lastEditFailed)) return; // not mid-way through a failed edit
-  if (level === 'hard' && t <= a.budget.hard) return;
+  if (level === 'hard' && t <= a.budget.hard && total <= a.budget.window) return;
   await compact(a, level);
 }

@@ -28,3 +28,6 @@ export const call = (name: string, args: Record<string, unknown> = {}): Partial<
   toolCalls: [{ id: `fake_${++n}`, name, args }],
 });
 export const say = (content: string): Partial<ChatResult> => ({ content });
+
+/** The last user message that belongs to the conversation, not the request-only harness state. */
+export const lastUser = (req: ChatRequest) => [...req.messages].reverse().find((m) => m.role === 'user' && !m.content.startsWith('# Harness context'))!.content;

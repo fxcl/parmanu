@@ -90,6 +90,10 @@ export interface AgentDeps {
   system?: { replace?: string; append?: string };
   /** Chat: false leaves AGENTS.md and CLAUDE.md out of the system prompt (--no-context-files). */
   contextFiles?: boolean;
+  /** Main agents get the full workflow; subagents get only the scope, safety and verification they need. */
+  role?: 'main' | 'subagent';
+  /** The chat's current task list, included as request-only state rather than repeated in history. */
+  todos?: () => readonly { content: string; status: string; activeForm?: string }[];
   /** Chat: the messages the user typed while the turn ran; taken after each step, before the next model call. */
   steer?: () => string[];
   /** Chat: hook commands and extensions around every tool call (src/ext). Undefined in runs and evals. */
@@ -137,6 +141,8 @@ export interface State {
   checkTurn: number | null;
   fixTurn: number | null;
   sent: string[];
+  /** Every path a file tool wrote successfully this run; recovery policies use it across tool batches. */
+  written: Set<string>;
   repeats: Repeats;
   /** The check command already told that it is slow. */
   slowWarned: string | null;
@@ -190,6 +196,7 @@ export const persisted = (a: State) => ({
   checkTurn: a.checkTurn,
   fixTurn: a.fixTurn,
   sent: a.sent,
+  written: [...a.written],
   loopPass: a.looper?.pass,
   loopNote: a.looper?.note,
   packet: a.packet,
@@ -235,6 +242,7 @@ export function newState(deps: AgentDeps, session: Session, task: string, base: 
     checkTurn: null,
     fixTurn: null,
     sent: [],
+    written: new Set(),
     repeats: new Repeats(),
     slowWarned: null,
     race: null,
@@ -282,6 +290,8 @@ export function restoreState(a: State, st: Persisted): void {
   a.checkTurn = st.checkTurn ?? null;
   a.fixTurn = st.fixTurn ?? null;
   a.sent = st.sent ?? [];
+  const written = (st as { written?: unknown }).written;
+  a.written = new Set(Array.isArray(written) ? written.filter((p): p is string => typeof p === 'string') : []);
   a.packet = st.packet ?? taskMessage(a.task, repoOverview(a.deps.root, 1500), a.deps.window) + projectCheckNote(a.deps);
   if (a.looper) {
     a.looper.pass = st.loopPass ?? 1;

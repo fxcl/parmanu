@@ -98,7 +98,8 @@ describe('agent chat hooks', () => {
     const fake = new FakeLLM([call('echo', { text: 'hi' }), say('done')]);
     await runAgent(deps(fake, { extraTools: [echo] }), 'say hi');
     const msgs = fake.requests[1].messages;
-    expect(msgs.at(-1)!.role).toBe('tool');
+    expect(msgs.at(-2)!.role).toBe('tool');
+    expect(msgs.at(-1)!.content).toContain('Harness context');
   });
 
   test('images go with the first message and with a continued message; without images no field is set', async () => {
@@ -108,8 +109,8 @@ describe('agent chat hooks', () => {
     await runAgent(d, 'what is this?', [png]);
     expect(fake.requests[0].messages[1]!.images).toEqual([png]);
     await continueAgent(d, 'and this?', [png, png]);
-    expect(fake.requests[1].messages.at(-1)).toEqual({ role: 'user', content: 'and this?', images: [png, png] });
+    expect(fake.requests[1].messages.find((m) => m.content === 'and this?')).toEqual({ role: 'user', content: 'and this?', images: [png, png] });
     await continueAgent(d, 'thanks');
-    expect(fake.requests[2].messages.at(-1)).toEqual({ role: 'user', content: 'thanks' });
+    expect(fake.requests[2].messages.find((m) => m.content === 'thanks')).toEqual({ role: 'user', content: 'thanks' });
   });
 });

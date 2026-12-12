@@ -53,6 +53,21 @@ describe('chat mode', () => {
     expect(s.seen.some((r) => r.k === 'msg' && r.m.role === 'assistant' && r.m.content === 'it subtracts')).toBe(true);
   });
 
+  test('current harness state is request-only, and the stored prefix stays stable across messages', async () => {
+    const m = new FakeLLM([say('first answer'), say('second answer')]);
+    const s = setup(m);
+    await runAgent(s.deps, 'first question');
+    const first = m.requests[0]!;
+    expect(first.messages.at(-1)!.content).toContain('Harness context');
+    expect(first.messages.slice(0, -1)).toHaveLength(2);
+
+    await continueAgent(s.deps, 'second question');
+    const second = m.requests[1]!;
+    expect(second.messages.slice(0, 2)).toEqual(first.messages.slice(0, -1));
+    expect(second.messages.at(-1)!.content).toContain('Harness context');
+    expect(s.seen.some((r) => r.k === 'msg' && r.m.content.includes('Harness context'))).toBe(false);
+  });
+
   test('an abort mid-request stops the turn, and the session continues afterwards', async () => {
     const hang: LLM = {
       chat: (req) => new Promise((_, rej) => req.signal?.addEventListener('abort', () => rej(new Error('aborted')))),

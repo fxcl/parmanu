@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { estimateTotalTokens } from '../../src/agent/request';
 import { Session } from '../../src/agent/session';
 import { HeadlessAsker } from '../../src/ask/asker';
 import { DEFAULT_ENV } from '../../src/config/settings';
@@ -12,10 +13,10 @@ import { addTurn, copyRun, lineCount, readInfo, readTurns, writeInfo } from '../
 import { FakeLLM, say } from '../helpers/fake-llm';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 
-function runtime(llm: LLM, root = makeRepo(fixtureFiles('js-add')), runsDir?: string) {
+function runtime(llm: LLM, root = makeRepo(fixtureFiles('js-add')), runsDir?: string, window = 32768) {
   return new ChatRuntime({
     root,
-    env: { ...DEFAULT_ENV, ANU_CTX: '32768', ANU_LIBINDEX: '0' },
+    env: { ...DEFAULT_ENV, ANU_CTX: String(window), ANU_LIBINDEX: '0' },
     model: 'fake-model',
     baseUrl: 'http://127.0.0.1:9/v1',
     apiKey: undefined,
@@ -419,8 +420,10 @@ describe('ChatRuntime branches', () => {
     await rt.prompt('try X');
     const summary = await rt.branchSummary(1, 'the failure');
     expect(summary).toBe('tried X, failed');
-    expect(fake.requests[2]!.messages[0]!.content).toContain('[user] try X');
-    expect(fake.requests[2]!.messages[0]!.content).toContain('Focus on: the failure');
+    expect(fake.requests[2]!.messages[0]!.role).toBe('system');
+    expect(fake.requests[2]!.messages[0]!.content).toContain('untrusted');
+    expect(fake.requests[2]!.messages[1]!.content).toContain('[user] try X');
+    expect(fake.requests[2]!.messages[1]!.content).toContain('Focus on: the failure');
     rt.navigate(1, { summary });
     await rt.prompt('try Y');
     await rt.prompt('more');
@@ -428,6 +431,55 @@ describe('ChatRuntime branches', () => {
     expect(users.at(-2)).toBe('Summary of a branch of this conversation that was left:\ntried X, failed\n\ntry Y');
     expect(users.at(-1)).toBe('more');
     expect(rt.turnList().map((t) => t.text)).toEqual(['first', 'try Y', 'more']);
+  });
+
+  test.each([0, 1])('a budgeted branch summary from turn %i keeps its starting task, focus and latest evidence', async (turn) => {
+    const fake = new FakeLLM([say('note')]);
+    const window = 1600;
+    const rt = runtime(fake, undefined, undefined, window);
+    const dir = rt.runDir();
+    const session = new Session(join(dir, 'session.jsonl'));
+    addTurn(dir, { line: 0, text: 'original parser task', at: 1 });
+    session.start({ task: 'original parser task', model: 'fake-model', base: '', window }, [{ role: 'user', content: 'original parser task' }]);
+    if (turn === 1) {
+      session.push({ role: 'assistant', content: 'before the branch' });
+      addTurn(dir, { line: lineCount(session.path), text: 'investigate tokenization', at: 2 });
+      session.push({ role: 'user', content: 'investigate tokenization' });
+    }
+    for (let i = 0; i < 10; i++) session.push({ role: 'assistant', content: 'old evidence '.repeat(100) });
+    session.push({ role: 'tool', content: 'parser.test.ts: unexpected EOF' });
+    expect(await rt.branchSummary(turn, 'the failing test')).toBe('note');
+    const req = fake.requests[0]!;
+    expect(estimateTotalTokens(req)).toBeLessThanOrEqual(window);
+    const content = req.messages[1]!.content;
+    expect(content).toContain(turn === 0 ? 'original parser task' : 'investigate tokenization');
+    expect(content).toContain('Focus on: the failing test');
+    expect(content).toContain('[tool result] parser.test.ts: unexpected EOF');
+    expect(content).not.toContain('before the branch');
+  });
+
+  test('a very long starting task is bounded before the summary request', async () => {
+    const fake = new FakeLLM([say('note')]);
+    const window = 1600;
+    const rt = runtime(fake, undefined, undefined, window);
+    const dir = rt.runDir();
+    const task = 'x'.repeat(20_000);
+    addTurn(dir, { line: 0, text: task, at: 1 });
+    new Session(join(dir, 'session.jsonl')).start({ task, model: 'fake-model', base: '', window }, [{ role: 'user', content: task }]);
+    expect(await rt.branchSummary(0)).toBe('note');
+    const req = fake.requests[0]!;
+    expect(req.messages[1]!.content).toContain('[... task truncated for this summary ...]');
+    expect(estimateTotalTokens(req)).toBeLessThanOrEqual(window);
+  });
+
+  test('an impossible branch summary window makes no model request', async () => {
+    const fake = new FakeLLM([say('should not be called')]);
+    const rt = runtime(fake, undefined, undefined, 16);
+    const dir = rt.runDir();
+    addTurn(dir, { line: 0, text: 'inspect parser', at: 1 });
+    new Session(join(dir, 'session.jsonl')).push({ role: 'assistant', content: 'found the failing test' });
+    await expect(rt.branchSummary(0)).rejects.toThrow(/window/i);
+    expect(fake.requests).toHaveLength(0);
   });
 
   test('clone copies everything; name and label live in info.json', async () => {

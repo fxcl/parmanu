@@ -557,7 +557,7 @@ const COMMAND_FNS: Record<string, (arg: string, h: CommandHost) => Promise<void>
   },
   async context(_a, h) {
     const u = await h.runtime.contextUsage();
-    const used = u.system + u.tools + u.messages;
+    const used = u.system + u.tools + u.messages + u.harness;
     const win = u.window ?? h.usage?.().window;
     const n = (x: number) => x.toLocaleString('en-US');
     const lines = [win ? `Context: about ${n(used)} of ${n(win)} tokens (${Math.round((used / win) * 100)}%)` : `Context: about ${n(used)} tokens`];
@@ -570,12 +570,13 @@ const COMMAND_FNS: Record<string, (arg: string, h: CommandHost) => Promise<void>
       `  system prompt     ${n(u.system)}`,
       `  tools (${u.toolCount})${' '.repeat(Math.max(1, 10 - String(u.toolCount).length))}${n(u.tools)}`,
       `  messages (${u.messageCount})${' '.repeat(Math.max(1, 7 - String(u.messageCount).length))}${n(u.messages)}`,
+      `  harness state    ${n(u.harness)}`,
     );
     if (win) lines.push(`  free              ${n(Math.max(0, win - used))}`);
     const last = h.usage?.().ctxUsed;
     if (last !== undefined) lines.push(`The server counted ${n(last)} prompt tokens on the last request.`);
     if (u.files.length) lines.push('Memory files:', ...u.files.map((f) => `  ${f.path}  ${n(f.tokens)}`));
-    lines.push('Estimates are 4 characters a token; /compact frees room.');
+    lines.push('Estimates use the request budget; the server count is authoritative. /compact frees room.');
     h.note(lines.join('\n'));
   },
   cost(_a, h) {

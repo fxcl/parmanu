@@ -27,6 +27,8 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   recorded in the ledger and told to the model.
 - **Rewind/undo**: `/rewind` (and `/tree`) put files back. Three-way undo takes a message's own changes out and keeps
   later ones; adjacent changes count as conflicts and the file is left alone unless forced.
+- **Harness context**: request-only state (turn, time left, check, green checkpoint, last edit status and touched files, open todos) appended after the stored
+  prefix. It is rebuilt each turn and never written into the session, so it cannot accumulate or invalidate the cache.
 - **Compaction**: the conversation summarized into a handover note; the note travels in the head message under
   `# Handover note from earlier in this run`, and the next compaction carries the previous note forward. A recovery
   pass starts a fresh head without a note, so the notes end there.
@@ -43,8 +45,9 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   secrets, a network failure in words, and a failed response's body, read to classify the failure and never quoted.
   `errors.ts` classifies overflow. Both clients (`client.ts`, `anthropic.ts`) follow the same contract;
   `tests/llm/provider-contract.test.ts` runs one suite against both.
-- `src/agent/` — the loop and its policies; `agent.ts` is the public surface the rest of the code imports. `loop.ts`
-  is the state machine (`looper.ts` is another thing: the looped-episode policy); `state.ts` the run state;
+- `src/agent/` — the loop and its policies; `agent.ts` is the public surface the rest of the code imports. `request.ts`
+  assembles one model request and accounts for messages, tools, images and output reserve; `loop.ts` is the state
+  machine (`looper.ts` is another thing: the looped-episode policy); `state.ts` the run state;
   `schemas.ts` the tool surface; `prompts.ts` the system message and the harness's fixed words for a run, built on the
   prompt texts of `prompt.ts`; `checks.ts` the check and the tool calls of a turn; `compaction.ts` the
   summarize-and-rebase; `recovery.ts` the policies above; `facts.ts` what the harness observes; `session.ts` the
@@ -57,6 +60,9 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
 
 ## Decisions worth keeping in mind
 
+- Prompt text is assembled as logical sections (identity, authority, method, run context, rules, and optional practices
+  plus chat replacement/append) before it is joined. File/tool/web/hook/subagent content is data, not authorization; the harness owns permissions and checks.
+  Tool results may carry `isError`, which Anthropic serializes as `is_error` and OpenAI clients render explicitly.
 - The session record format v2 (2026-12) replaced whole-array `base` writes with `rebase`/`truncate` deltas so the
   file keeps every message and stays small. v1 files load as before (a dangling reply found on load is cut, as in any
   file); nothing writes `base` any more.

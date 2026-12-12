@@ -3,7 +3,7 @@ import type { ToolSchema } from '../llm/types';
 export const SET_CHECK: ToolSchema = {
   name: 'set_check',
   description:
-    'Register the shell command that checks the task is done (exit code 0 = done). It runs now, and again automatically after every edit. For a bug it should fail before the fix.',
+    'Register the shell command that checks the task is done (exit code 0 = done). It runs now, and again once after any reply that changes files. For a bug it should fail before the fix.',
   parameters: {
     type: 'object',
     properties: {

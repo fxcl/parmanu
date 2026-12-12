@@ -17,6 +17,8 @@ export interface Message {
   content: string;
   toolCalls?: ToolCall[];
   toolCallId?: string;
+  /** A refused, invalid, failed or interrupted tool call; providers that support it get a distinct error result. */
+  isError?: boolean;
   /** Only on user messages the chat sends with pictures; unset everywhere else, so other requests are unchanged. */
   images?: ImagePart[];
 }

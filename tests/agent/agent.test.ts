@@ -397,7 +397,8 @@ describe('agent loop', () => {
     expect(s.ledger.ofType('loop_restore')).toEqual([expect.objectContaining({ bestTurn: 2 })]);
     // The first request of pass 2: system plus one user message holding the packet, the pass header, the note and the restored code.
     const p2 = m.requests.find((r) => r.messages.some((x) => x.content.includes('# Pass 3')))!;
-    expect(p2.messages).toHaveLength(2);
+    expect(p2.messages.slice(0, -1)).toHaveLength(2);
+    expect(p2.messages.at(-1)!.content).toContain('Harness context');
     const text = p2.messages[1].content;
     expect(text.startsWith(m.requests[0].messages[1].content)).toBe(true);
     expect(text).toContain('rewriting add as a * b + 1');
@@ -462,7 +463,8 @@ export function mul(a, b) {
     expect(res).toMatchObject({ status: 'done', verified: true });
     expect(s.ledger.ofType('restart')).toEqual([expect.objectContaining({ n: 1, turn: 4, restored: true })]);
     const fresh = m.requests.find((r) => r.messages.some((x) => x.content.includes('# Fresh start 1')))!;
-    expect(fresh.messages).toHaveLength(2);
+    expect(fresh.messages.slice(0, -1)).toHaveLength(2);
+    expect(fresh.messages.at(-1)!.content).toContain('Harness context');
     const text = fresh.messages[1].content;
     expect(text.startsWith(m.requests[0].messages[1].content)).toBe(true);
     expect(text).toContain('put back to the version that came closest');
@@ -512,7 +514,8 @@ export function mul(a, b) {
     expect(call.messages[1].content).toContain('return a - b - 3;');
     expect(s.ledger.ofType('design_switch')).toEqual([expect.objectContaining({ n: 1, turn: 4, ok: true, reverted: ['math.js'] })]);
     const fresh = m.requests.find((r) => r.messages.some((x) => x.content.includes('# New design 1')))!;
-    expect(fresh.messages).toHaveLength(2);
+    expect(fresh.messages.slice(0, -1)).toHaveLength(2);
+    expect(fresh.messages.at(-1)!.content).toContain('Harness context');
     const text = fresh.messages[1].content;
     expect(text.startsWith(m.requests[0].messages[1].content)).toBe(true);
     expect(text).toContain('- add subtracts its arguments');
@@ -520,6 +523,24 @@ export function mul(a, b) {
     expect(text).toContain('.anu/design-1/');
     expect(readFileSync(join(s.root, '.anu', 'design-1', 'math.js'), 'utf8')).toContain('a - b - 3');
     expect(s.math()).toContain('return a + b;');
+  });
+
+  test('design switch saves and reverts untracked files written in an earlier tool batch', async () => {
+    const s = setup();
+    const m = new Model([
+      calls(['set_check', { cmd: CHECK }]),
+      calls(['write', { path: 'helper.js', content: 'export const helper = 1;\n' }]),
+      calls(['edit', { path: 'math.js', old: 'return a - b;', new: 'return a - b - 1;' }]),
+      calls(['edit', { path: 'math.js', old: 'return a - b - 1;', new: 'return a - b - 2;' }]),
+      calls(['edit', { path: 'math.js', old: 'return a - b - 2;', new: 'return a - b - 3;' }]),
+      calls(FIX),
+      calls(FINISH),
+    ]);
+    const res = await runAgent({ ...s.deps(m), wallMs: 600_000, loop: null, restart: null, design: { stallChecks: 2, max: 1, floorTurns: 0 } }, 'Fix add in math.js');
+    expect(res).toMatchObject({ status: 'done', verified: true });
+    expect(s.ledger.ofType('design_switch')).toEqual([expect.objectContaining({ reverted: ['helper.js', 'math.js'] })]);
+    expect(readFileSync(join(s.root, '.anu', 'design-1', 'helper.js'), 'utf8')).toBe('export const helper = 1;\n');
+    expect(existsSync(join(s.root, 'helper.js'))).toBe(false);
   });
 
   test('design switch: a BUG verdict keeps the code and hands the model the diagnosis instead of resetting', async () => {
@@ -539,7 +560,7 @@ export function mul(a, b) {
     expect(s.ledger.ofType('design_switch')).toEqual([expect.objectContaining({ n: 1, turn: 4, ok: true, kept: true, bug: expect.stringContaining('subtracts') })]);
     expect(existsSync(join(s.root, '.anu', 'design-1'))).toBe(false);
     const next = m.requests.find((r) => r.messages[0].content !== DESIGN_SYSTEM && r.messages.some((x) => x.content.includes('change the minus in add to a plus')))!;
-    expect(next.messages.at(-1)!.content).toContain('Keep the design');
+    expect(next.messages.some((m) => m.content.includes('Keep the design'))).toBe(true);
     expect(next.messages.some((x) => x.content.includes('# New design'))).toBe(false);
     expect(next.messages.length).toBeGreaterThan(2);
   });
@@ -652,7 +673,7 @@ export function mul(a, b) {
     expect(m.compactions).toBeGreaterThan(0);
     const compacts = s.ledger.ofType('compact');
     expect(compacts.length).toBe(m.compactions);
-    for (const c of compacts) expect(Number(c.after)).toBeLessThan(Number(c.before));
+    for (const c of compacts) expect(Number(c.requestAfter)).toBeLessThan(Number(c.requestBefore));
     const after = m.requests.find((r) => r.messages[1]?.content.includes('Handover note'));
     expect(after?.messages[1].content).toContain('Facts recorded by the harness');
     expect(after?.messages[1].content).toContain(CHECK);
@@ -661,6 +682,19 @@ export function mul(a, b) {
       const est = r.messages.reduce((t, x) => t + Math.ceil((x.content.length + JSON.stringify(x.toolCalls ?? []).length) / 3.2) + 6, 0);
       expect(est + (r.maxTokens ?? 0)).toBeLessThanOrEqual(6000 + 500);
     }
+  });
+
+  test('tool schemas count towards the hard limit, so an oversized tool set compacts before the first request', async () => {
+    const s = setup(fixtureFiles('js-add'), 6000);
+    const huge = {
+      readOnly: true,
+      schema: { name: 'huge', description: 'x'.repeat(20_000), parameters: { type: 'object' } },
+      async run() { return ''; },
+    };
+    const m = new Model([{ content: 'done' }]);
+    const res = await runAgent({ ...s.deps(m), chat: true, extraTools: [huge] }, 'Fix add in math.js');
+    expect(res.status).toBe('done');
+    expect(m.compactions).toBe(1);
   });
 
   test('a model that only explores is told to register a check, and a repeated probe is called out', async () => {

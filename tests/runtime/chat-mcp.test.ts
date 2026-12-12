@@ -4,7 +4,7 @@ import { DEFAULT_ENV } from '../../src/config/settings';
 import type { Transport } from '../../src/mcp/client';
 import { McpManager } from '../../src/mcp/manager';
 import { ChatRuntime } from '../../src/runtime/chat';
-import { FakeLLM, call, say } from '../helpers/fake-llm';
+import { FakeLLM, call, lastUser, say } from '../helpers/fake-llm';
 import { handle } from '../helpers/mcp-server';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 
@@ -55,7 +55,7 @@ describe('ChatRuntime with MCP servers', () => {
     const names = fake.requests[0]!.tools!.map((t) => t.name);
     expect(names).toContain('mcp__docs__echo');
     expect(names).toContain('mcp__docs__fail');
-    const user = fake.requests[0]!.messages.filter((m) => m.role === 'user').at(-1)!.content;
+    const user = lastUser(fake.requests[0]!);
     expect(user).toContain('<resource server="docs" uri="note://hello">\nhello world\n</resource>');
     const tool = fake.requests[1]!.messages.filter((m) => m.role === 'tool').at(-1)!.content;
     expect(tool).toBe('echo: ping');
