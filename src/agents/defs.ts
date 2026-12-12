@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { settingsHome } from '../config/settings';
 import { parseFrontmatter } from '../context/files';
-import { type DiscoverOpts, NAME } from '../resources/skills';
+import { type DiscoverOpts } from '../resources/skills';
 
 /** A subagent the task tool can start: its own context window, instructions and tools. */
 export interface AgentDef {
@@ -78,6 +78,12 @@ function toolList(text: string, line: string | undefined): string[] | undefined 
 }
 
 /**
+ * An agent's name is only written back by the model to choose the agent, so a file shared with Claude Code may have an
+ * underscore in it. A skill's name is its directory's, and keeps the skills specification's rule.
+ */
+const AGENT_NAME = /^[a-z0-9][a-z0-9_-]*$/;
+
+/**
  * Agent files (<name>.md with name, description, tools and model in the frontmatter, the instructions below it). The
  * first with a name wins: .anu/agents (trusted projects), .claude/agents, parmanu's home, ~/.claude/agents, packages'
  * agents, then the built-in ones.
@@ -98,8 +104,8 @@ export function discoverAgents(o: DiscoverOpts & { packageAgents?: string[] }): 
       const text = readFileSync(path, 'utf8');
       const { data, body } = parseFrontmatter(text);
       const name = data.name || f.slice(0, -'.md'.length);
-      if (!NAME.test(name)) {
-        warnings.push(`Skipped agent ${path}: the name "${name}" must be lowercase letters, digits and dashes.`);
+      if (!AGENT_NAME.test(name)) {
+        warnings.push(`Skipped agent ${path}: the name "${name}" must be lowercase letters, digits, underscores and dashes.`);
         continue;
       }
       if (!data.description) {

@@ -6,6 +6,23 @@ import type { PackageHookFile } from '../packages/resources';
 export const HOOK_EVENTS = ['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop', 'SessionStart', 'SessionEnd', 'PreCompact', 'Notification', 'SubagentStop'] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
 
+/**
+ * The other events Claude Code has, in its order. A settings file shared with it names them, and that is no mistake:
+ * their hooks are skipped without a warning and only named for /hooks. A name that is no event at all is probably a
+ * typo, and is warned about.
+ */
+const UNFIRED_EVENTS = new Set([
+  'Setup', 'UserPromptExpansion', 'PreSkillShellCommand', 'PermissionRequest', 'PermissionDenied', 'PostToolUseFailure', 'PostToolBatch', 'MessageDisplay',
+  'SubagentStart', 'TaskCreated', 'TaskCompleted', 'StopFailure', 'Interrupt', 'TeammateIdle', 'InstructionsLoaded', 'ConfigChange', 'CwdChanged', 'DirectoryAdded',
+  'FileChanged', 'WorktreeCreate', 'WorktreeRemove', 'PostCompact', 'PreModelSwitch', 'PostModelSwitch', 'Elicitation', 'ElicitationResult',
+]);
+
+/** Hooks under events parmanu does not fire: the file that names them, and the events. */
+export interface UnfiredHooks {
+  file: string;
+  events: string[];
+}
+
 /** Claude Code's names for parmanu's tools, so a matcher or script written for Claude Code ("Bash", "Edit|Write") works. */
 export const CC_TOOL_NAMES: Record<string, string> = { bash: 'Bash', read: 'Read', write: 'Write', edit: 'Edit', glob: 'Glob', grep: 'Grep' };
 
@@ -36,10 +53,11 @@ export function hookFiles(o: { root: string; claudeDir: string; parmanuHome: str
 }
 
 /**
- * Reads the "hooks" key of each file into one table. Bad JSON, unknown events and bad entries become warnings. A
- * package's hook file names its root, which ${CLAUDE_PLUGIN_ROOT} in its commands stands for.
+ * Reads the "hooks" key of each file into one table. Bad JSON, unknown events and bad entries become warnings; the
+ * events Claude Code has and parmanu does not fire go to unfired instead. A package's hook file names its root, which
+ * ${CLAUDE_PLUGIN_ROOT} in its commands stands for.
  */
-export function readHooks(files: Array<string | PackageHookFile>, warn: (s: string) => void): HookTable {
+export function readHooks(files: Array<string | PackageHookFile>, warn: (s: string) => void, unfired?: (u: UnfiredHooks) => void): HookTable {
   const table: HookTable = {};
   for (const f of files) {
     const file = typeof f === 'string' ? f : f.path;
@@ -57,9 +75,11 @@ export function readHooks(files: Array<string | PackageHookFile>, warn: (s: stri
       warn(`${file}: "hooks" must be an object`);
       continue;
     }
+    const notFired: string[] = [];
     for (const [event, groups] of Object.entries(hooks as Record<string, unknown>)) {
       if (!(HOOK_EVENTS as readonly string[]).includes(event)) {
-        warn(`${file}: parmanu does not fire the ${event} hook yet; it is skipped`);
+        if (UNFIRED_EVENTS.has(event)) notFired.push(event);
+        else warn(`${file}: parmanu does not fire the ${event} hook yet; it is skipped`);
         continue;
       }
       if (!Array.isArray(groups)) {
@@ -80,6 +100,7 @@ export function readHooks(files: Array<string | PackageHookFile>, warn: (s: stri
         if (list.length) (table[event as HookEvent] ??= []).push({ matcher: typeof g?.matcher === 'string' ? g.matcher : '', hooks: list });
       }
     }
+    if (notFired.length) unfired?.({ file, events: notFired });
   }
   return table;
 }

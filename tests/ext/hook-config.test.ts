@@ -39,17 +39,35 @@ describe('hook settings', () => {
     expect(t.Stop).toEqual([{ matcher: '', hooks: [{ command: 'stop.sh', timeoutMs: 60_000, source: b }] }]);
   });
 
-  test('bad JSON, unknown events and entries without a command are warnings', () => {
+  test('bad JSON, a name that is no event and entries without a command are warnings', () => {
     const d = dirs();
     const a = join(d.root, '.claude', 'settings.json');
     const b = join(d.root, '.anu', 'settings.json');
     writeFileSync(a, '{ not json');
-    writeFileSync(b, JSON.stringify({ hooks: { TeammateIdle: [], PostToolUse: [{ hooks: [{ type: 'prompt', prompt: 'x' }] }] } }));
+    writeFileSync(b, JSON.stringify({ hooks: { PreToolUses: [], PostToolUse: [{ hooks: [{ type: 'prompt', prompt: 'x' }] }] } }));
     const warnings: string[] = [];
     const t = readHooks([a, b], (w) => warnings.push(w));
     expect(t).toEqual({});
     expect(warnings).toHaveLength(3);
-    expect(warnings[1]).toContain('TeammateIdle');
+    expect(warnings[1]).toContain('PreToolUses');
+  });
+
+  test("the events Claude Code has and parmanu does not fire are skipped without a warning, and named for /hooks", () => {
+    const d = dirs();
+    const a = join(d.home, '.claude', 'settings.json');
+    const b = join(d.root, '.anu', 'settings.json');
+    const ask = [{ hooks: [{ type: 'command', command: 'ask.sh' }] }];
+    writeFileSync(a, JSON.stringify({ hooks: { PermissionRequest: ask, Elicitation: ask, SubagentStart: ask, Stop: ask } }));
+    writeFileSync(b, JSON.stringify({ hooks: { TeammateIdle: ask, PreToolUses: ask } }));
+    const warnings: string[] = [];
+    const unfired: Array<{ file: string; events: string[] }> = [];
+    const t = readHooks([a, b], (w) => warnings.push(w), (u) => unfired.push(u));
+    expect(Object.keys(t)).toEqual(['Stop']);
+    expect(warnings).toEqual([expect.stringContaining('PreToolUses')]);
+    expect(unfired).toEqual([
+      { file: a, events: ['PermissionRequest', 'Elicitation', 'SubagentStart'] },
+      { file: b, events: ['TeammateIdle'] },
+    ]);
   });
 
   test('matchers: empty and * match all; a regex over the parmanu or the Claude Code name', () => {

@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Asker } from '../ask/asker';
 import { type Env, settingsHome } from '../config/settings';
-import { hookFiles, readHooks } from '../ext/hook-config';
+import { hookFiles, readHooks, type UnfiredHooks } from '../ext/hook-config';
 import { Hooks } from '../ext/hooks';
 import { discoverExtensions, ExtHost } from '../ext/host';
 import type { Profile } from '../llm/profiles';
@@ -95,6 +95,7 @@ export async function buildSession(o: SessionSetup, asker: Asker, reserved: stri
   for (const r of o.allowedTools ?? []) permissions.add('allow', r);
   for (const r of o.disallowedTools ?? []) permissions.add('deny', r);
   extWarnings.push(...permissions.warnings());
+  const unfiredHooks: UnfiredHooks[] = [];
   const hooks: Hooks | undefined = o.noHooks
     ? undefined
     : new Hooks(
@@ -104,10 +105,12 @@ export async function buildSession(o: SessionSetup, asker: Asker, reserved: stri
             ...packages.flatMap((p) => p.hooks),
           ],
           (w) => extWarnings.push(w),
+          (u) => unfiredHooks.push(u),
         ),
         o.root,
         () => runtime.state().runId,
         (t) => runtime.notice(t, 'yellow'),
+        unfiredHooks,
       );
   const ext = new ExtHost({
     cwd: o.root,

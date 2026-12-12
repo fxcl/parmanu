@@ -39,9 +39,29 @@ describe('hook protocol', () => {
     expect(r).toEqual({ code: 0, stdout: 'Stop dir', stderr: '', timedOut: false });
   });
 
-  test('a hung command is killed at its timeout', async () => {
-    const r = await runHookCommand(hookScript('await new Promise((r) => setTimeout(r, 20000));'), {}, tmpdir(), 1500);
-    expect(r.timedOut).toBe(true);
+  test('a background process the command starts does not hold the command open', async () => {
+    const t = Date.now();
+    const r = await runHookCommand('sleep 3 & echo ok', {}, tmpdir(), 10_000);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain('ok');
+    expect(r.timedOut).toBe(false);
+    expect(Date.now() - t).toBeLessThan(1000);
+  });
+
+  test('stdout and stderr are captured apart', async () => {
+    const r = await runHookCommand(hookScript('process.stdout.write("out"); process.stderr.write("err");'), {}, tmpdir(), 10_000);
+    expect(r).toEqual({ code: 0, stdout: 'out', stderr: 'err', timedOut: false });
+  });
+
+  test('output is cut at 1 MB a stream', async () => {
+    const mb = 1024 * 1024;
+    const r = await runHookCommand(hookScript(`process.stdout.write("x".repeat(${2 * mb}), () => process.stderr.write("y".repeat(${2 * mb}), () => process.exit(0)));`), {}, tmpdir(), 10_000);
+    expect(r).toEqual({ code: 0, stdout: 'x'.repeat(mb), stderr: 'y'.repeat(mb), timedOut: false });
+  });
+
+  test('a hung command is killed at its timeout, keeping what it wrote', async () => {
+    const r = await runHookCommand(hookScript('process.stdout.write("started"); await new Promise((r) => setTimeout(r, 20000));'), {}, tmpdir(), 1500);
+    expect(r).toEqual({ code: null, stdout: 'started', stderr: '', timedOut: true });
   });
 });
 
@@ -77,5 +97,11 @@ describe('Hooks', () => {
     expect(h.empty).toBe(false);
     expect(h.describe()).toEqual(['Stop: stop.sh  (test.json)']);
     expect(hooks({}).h.empty).toBe(true);
+  });
+
+  test('describe names the hooks of the events parmanu does not fire, after the commands', () => {
+    const unfired = [{ file: 'test.json', events: ['PermissionRequest', 'SubagentStart'] }];
+    const listed = new Hooks(hooks({ Stop: one('stop.sh') }).h.table, tmpdir(), () => 'run-1', () => {}, unfired);
+    expect(listed.describe()).toEqual(['Stop: stop.sh  (test.json)', 'Not fired by parmanu, skipped: PermissionRequest, SubagentStart  (test.json)']);
   });
 });

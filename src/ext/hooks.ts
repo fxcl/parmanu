@@ -1,6 +1,9 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { closeSync, fstatSync, mkdtempSync, openSync, readSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { killTree } from '../tools/procs';
-import { CC_TOOL_NAMES, type HookEvent, type HookTable, matches } from './hook-config';
+import { CC_TOOL_NAMES, type HookEvent, type HookTable, matches, type UnfiredHooks } from './hook-config';
 import type { ToolHooks } from './types';
 
 /** What one hook command did. */
@@ -11,38 +14,90 @@ export interface HookRun {
   timedOut: boolean;
 }
 
+/** The most that is read back of one stream's output: a hook may write more than is worth keeping. */
+const OUTPUT_LIMIT = 1024 * 1024;
+
+/** The start of a file as text, up to OUTPUT_LIMIT. */
+function readStart(path: string): string {
+  const fd = openSync(path, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(Math.min(fstatSync(fd).size, OUTPUT_LIMIT));
+    return buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Runs one hook command through the shell with the event's JSON on stdin, as Claude Code does. */
 export function runHookCommand(command: string, input: unknown, cwd: string, timeoutMs: number): Promise<HookRun> {
   return new Promise((resolve) => {
-    let stdout = '';
-    let stderr = '';
+    let child: ChildProcess;
+    let dir = '';
+    const fds: number[] = [];
+    try {
+      // The output goes to files, not pipes: a background process the hook starts inherits them, and with pipes the
+      // hook is waited on for as long as that process lives.
+      dir = mkdtempSync(join(tmpdir(), 'parmanu-hook-out-'));
+      for (const f of ['stdout', 'stderr']) fds.push(openSync(join(dir, f), 'w'));
+      child = spawn(command, {
+        cwd,
+        shell: true,
+        windowsHide: true,
+        env: { ...process.env, CLAUDE_PROJECT_DIR: cwd, ANU_PROJECT_DIR: cwd },
+        stdio: ['pipe', fds[0]!, fds[1]!],
+      });
+    } catch (e) {
+      for (const fd of fds) {
+        try {
+          closeSync(fd);
+        } catch {
+          /* the file was never opened */
+        }
+      }
+      if (dir) {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          /* what is left stays in the temp dir */
+        }
+      }
+      return resolve({ code: null, stdout: '', stderr: (e as Error).message, timedOut: false });
+    }
+    // The child has its own copies of the files now; ours would keep them in use, which keeps them on disk on Windows.
+    for (const fd of fds) closeSync(fd);
     let settled = false;
-    const done = (code: number | null, timedOut: boolean) => {
+    const done = (code: number | null, timedOut: boolean, error = '') => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      // Our end of stdin goes now: a background process may keep the other end for a long time.
+      child.stdin!.destroy();
+      let stdout = '';
+      let stderr = error;
+      // The output is read back from the files; a file that cannot be read is a note, not a crash of the chat.
+      try {
+        stdout = readStart(join(dir, 'stdout'));
+        stderr += readStart(join(dir, 'stderr'));
+      } catch (e) {
+        stderr += `the hook's output could not be read: ${(e as Error).message}`;
+      }
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // A background process may still have the files open on Windows; what is left stays in the temp dir.
+      }
       resolve({ code, stdout, stderr, timedOut });
     };
-    const child = spawn(command, {
-      cwd,
-      shell: true,
-      windowsHide: true,
-      env: { ...process.env, CLAUDE_PROJECT_DIR: cwd, ANU_PROJECT_DIR: cwd },
-    });
     // A hung hook is killed with its children, by PID; its output so far is kept.
     const timer = setTimeout(() => {
       if (child.pid) killTree(child.pid);
       done(null, true);
     }, timeoutMs);
-    child.stdout.on('data', (d) => (stdout += d));
-    child.stderr.on('data', (d) => (stderr += d));
-    child.on('error', (e) => {
-      stderr += e.message;
-      done(null, false);
-    });
-    child.on('close', (code) => done(code, false));
-    child.stdin.on('error', () => {});
-    child.stdin.end(JSON.stringify(input));
+    child.on('error', (e) => done(null, false, e.message));
+    // `exit` is enough: the output is in files, so nothing that a background process inherited is waited on.
+    child.on('exit', (code) => done(code, false));
+    child.stdin!.on('error', () => {});
+    child.stdin!.end(JSON.stringify(input));
   });
 }
 
@@ -92,6 +147,8 @@ export class Hooks {
     private cwd: string,
     private sessionId: () => string,
     private note: (text: string) => void,
+    /** Never run, so not in the table; /hooks names them. */
+    private unfired: UnfiredHooks[] = [],
   ) {}
 
   get empty(): boolean {
@@ -139,11 +196,12 @@ export class Hooks {
     };
   }
 
-  /** One line per hook command, for /hooks. */
+  /** One line per hook command, for /hooks; then the hooks of the events parmanu does not fire. */
   describe(): string[] {
     const out: string[] = [];
     for (const [ev, groups] of Object.entries(this.table))
       for (const g of groups ?? []) for (const h of g.hooks) out.push(`${ev}${g.matcher ? ` [${g.matcher}]` : ''}: ${h.command}  (${h.source})`);
+    for (const u of this.unfired) out.push(`Not fired by parmanu, skipped: ${u.events.join(', ')}  (${u.file})`);
     return out;
   }
 }

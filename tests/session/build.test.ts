@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { HeadlessAsker } from '../../src/ask/asker';
 import { DEFAULT_ENV } from '../../src/config/settings';
 import { buildSession } from '../../src/session/build';
+import { trustProject } from '../../src/models/registry';
 import { FakeLLM, say } from '../helpers/fake-llm';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 
@@ -55,5 +56,17 @@ describe('buildSession', () => {
     const s = await buildSession(o, new HeadlessAsker());
     expect(s.mcp).toBeUndefined();
     expect(s.warnings.join('\n')).toContain('trust it (anu trust)');
+  });
+
+  test("a hook of an event Claude Code has and parmanu does not fire is no warning, and /hooks names it; a name that is no event is a warning", async () => {
+    const { o, root } = setup();
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    const file = join(root, '.claude', 'settings.json');
+    const command = (c: string) => [{ hooks: [{ type: 'command', command: c }] }];
+    writeFileSync(file, JSON.stringify({ hooks: { PermissionRequest: command('ask.sh'), PreToolUses: command('typo.sh') } }));
+    trustProject(o.env, root);
+    const s = await buildSession(o, new HeadlessAsker());
+    expect(s.warnings).toEqual([`${file}: parmanu does not fire the PreToolUses hook yet; it is skipped`]);
+    expect(s.hooks?.describe()).toEqual([`Not fired by parmanu, skipped: PermissionRequest  (${file})`]);
   });
 });

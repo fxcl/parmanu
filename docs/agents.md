@@ -49,7 +49,7 @@ model: sonnet
 Review the diff you are given. Report bugs with file:line and a one-line fix. Say nothing about style.
 ```
 
-- `name`: lowercase letters, digits and dashes (default: the file name).
+- `name`: lowercase letters, digits, underscores and dashes (default: the file name).
 - `description` (required): when to use it. The model reads it in the task tool's description.
 - `tools`: a comma list, `[a, b]` or a YAML list. Claude Code's names (`Read`, `Write`, `Edit`, `MultiEdit`, `Glob`,
   `Grep`, `LS`, `Bash`) become parmanu's; other names (`mcp__server__tool`) are kept. Leave it out, or write `*`, for
