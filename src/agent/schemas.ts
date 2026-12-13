@@ -39,6 +39,27 @@ export const allowed = (only: string[] | undefined, name: string) =>
   !only || name === FINISH.name || only.includes(name) || ((name === SET_CHECK.name || name === BASELINE.name) && only.includes('bash'));
 export const schemasFor = (deps: AgentDeps) => (deps.only ? allSchemas(deps).filter((s) => allowed(deps.only, s.name)) : allSchemas(deps));
 
+/** Other names a small model writes for a required argument, by that argument's name. */
+const ARG_ALIASES: Record<string, string[]> = { cmd: ['command'] };
+
+/**
+ * The call's arguments with an alias copied to the required name it stands for. It runs before the hooks, the
+ * permission check and validateArgs: all three read `cmd`, so a call made with `command` must not reach them as
+ * a call with no command, nor fail as one.
+ */
+export function withArgAliases(schema: ToolSchema, args: Record<string, unknown>): Record<string, unknown> {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const required = Array.isArray(schema.parameters.required) ? schema.parameters.required as string[] : [];
+  const out = { ...args };
+  for (const key of required) {
+    if (!Object.hasOwn(out, key)) {
+      const alias = (ARG_ALIASES[key] ?? []).find((a) => Object.hasOwn(args, a));
+      if (alias !== undefined) out[key] = args[alias];
+    }
+  }
+  return out;
+}
+
 /** The small JSON Schema subset the tool schemas use: enough to reject a bad call before it reaches a tool. */
 export function validateArgs(schema: ToolSchema, args: Record<string, unknown>): string | null {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return `Tool ${schema.name}: arguments must be an object.`;

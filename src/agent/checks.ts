@@ -17,7 +17,7 @@ import { outputHeader } from './shape';
 import { testAhead, testCount, testScore } from './testcount';
 import { closeness } from './thrash';
 import { whyNote } from './why';
-import { allowed, resolveTool, schemasFor, validateArgs } from './schemas';
+import { allowed, resolveTool, schemasFor, validateArgs, withArgAliases } from './schemas';
 import { BASELINE, SET_CHECK } from './tools';
 import type { CheckRun, State } from './state';
 import { diffNow, readIn } from './facts';
@@ -209,7 +209,7 @@ export async function runTool(a: State, call: ToolCall): Promise<{ out: string; 
   const tool = resolveTool(a.deps, call.name);
   if (!tool) return { out: `Unknown tool "${call.name}". Available tools: ${schemasFor(a.deps).map((s) => s.name).join(', ')}.`, ok: false };
   const hooks = a.deps.toolHooks;
-  let args = call.args;
+  let args = withArgAliases(tool.schema, call.args);
   if (hooks) {
     const pre = await hooks.before(call.name, args);
     if (pre.block !== undefined) return { out: pre.block, ok: false };
