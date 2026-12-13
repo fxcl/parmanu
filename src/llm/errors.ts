@@ -1,6 +1,6 @@
 // Each server words an over-long prompt its own way; these cover the OpenAI-compatible ones parmanu is used with.
 const OVERFLOW =
-  /context_length_exceeded|context length|context window|context size|maximum context|prompt is too long|input token count[\s\S]*exceeds|reduce the length of the messages/i;
+  /context_length_exceeded|exceeded_context_size|maximum context|(context (length|size|window)|exceed)[\s\S]{0,40}(exceed|context (length|size|window))|prompt is too long|prompt too long|input token count[\s\S]*exceeds|reduce the length of the messages|too many (input )?tokens|token limit exceeded/i;
 const RATE_LIMIT = /rate limit|too many requests/i;
 
 /**

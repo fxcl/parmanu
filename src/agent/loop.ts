@@ -445,7 +445,7 @@ async function loop(a: State): Promise<RunResult> {
       if (call.name === 'bash' && SHOWS_FAILURE.test(raw)) sawFailure = true;
       outs.set(call.id, trimOutput(out, budget.toolOutput));
       oks.set(call.id, ok);
-      deps.ledger.append('tool_call', { turn: a.turn, name: call.name, args: clip(call.args), ok, output: out.slice(0, 1500) });
+      deps.ledger.append('tool_call', { turn: a.turn, name: call.name, args: clip(call.args), ...(typeof call.args?.path === 'string' ? { path: call.args.path } : {}), ok, output: out.slice(0, 1500) });
     }
 
     for (const e of a.ctx.edits) if (e.ok) a.written.add(e.path.replaceAll('\\', '/'));

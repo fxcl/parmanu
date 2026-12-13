@@ -310,6 +310,8 @@ describe('OpenAIClient context overflow', () => {
     // llama.cpp answers 400 with the reason in the message; OpenAI-style servers use the code; some proxies answer 413.
     for (const rejected of [
       { status: 400, body: { error: { code: 400, message: 'the request exceeds the available context size, try increasing it', type: 'exceeded_context_size' } } },
+      { status: 400, body: { error: { message: 'your context window has been exceeded' } } },
+      { status: 400, body: { error: { message: 'context window size exceeded: 9000 tokens requested' } } },
       { status: 500, body: { error: { code: 'context_length_exceeded', message: 'internal failure' } } },
       { status: 413, body: {} },
     ]) {
@@ -320,6 +322,20 @@ describe('OpenAIClient context overflow', () => {
       expect(String(err.message)).toBe(`LLM request rejected: the context no longer fits the model's window (HTTP ${rejected.status})`);
       expect(seen.length).toBe(1);
     }
+  });
+
+  test('a context window mentioned without an over-long prompt is not an overflow', async () => {
+    const seen: Seen[] = [];
+    const c = new OpenAIClient({
+      baseUrl: 'http://x/v1',
+      profile: profileFor('qwen3.5-9b'),
+      backoffMs: 1,
+      fetchFn: fakeFetch([{ status: 400, body: { error: { message: 'the context window is full; lower max_tokens' } } }, ok({ content: 'never' })], seen),
+    });
+    const err = await c.chat(hi).catch((e) => e);
+    expect(err).toBeInstanceOf(InfraError);
+    expect(err).not.toBeInstanceOf(ContextOverflowError);
+    expect(seen.length).toBe(1);
   });
 
   test('a rate limit is not an overflow and is retried as before', async () => {

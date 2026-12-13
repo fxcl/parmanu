@@ -81,7 +81,7 @@ function toolList(text: string, line: string | undefined): string[] | undefined 
  * An agent's name is only written back by the model to choose the agent, so a file shared with Claude Code may have an
  * underscore in it. A skill's name is its directory's, and keeps the skills specification's rule.
  */
-const AGENT_NAME = /^[a-z0-9][a-z0-9_-]*$/;
+const AGENT_NAME = /^[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?$/;
 
 /**
  * Agent files (<name>.md with name, description, tools and model in the frontmatter, the instructions below it). The

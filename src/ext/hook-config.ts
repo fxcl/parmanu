@@ -9,7 +9,8 @@ export type HookEvent = (typeof HOOK_EVENTS)[number];
 /**
  * The other events Claude Code has, in its order. A settings file shared with it names them, and that is no mistake:
  * their hooks are skipped without a warning and only named for /hooks. A name that is no event at all is probably a
- * typo, and is warned about.
+ * typo, and is warned about. Keep this list in step with Claude Code's events (and drop an event from it when parmanu
+ * starts firing it): a missing name only warns, a stale one would silence a hook meant to run.
  */
 const UNFIRED_EVENTS = new Set([
   'Setup', 'UserPromptExpansion', 'PreSkillShellCommand', 'PermissionRequest', 'PermissionDenied', 'PostToolUseFailure', 'PostToolBatch', 'MessageDisplay',

@@ -60,7 +60,12 @@ export function validateArgs(schema: ToolSchema, args: Record<string, unknown>):
       : type === 'object' ? typeof value === 'object' && value !== null && !Array.isArray(value)
       : true;
     if (!ok) return `Tool ${schema.name}: argument "${key}" must be ${type}.`;
-    if (Array.isArray(rule.enum) && rule.enum.every((v) => v === null || typeof v !== 'object') && !rule.enum.includes(value)) return `Tool ${schema.name}: argument "${key}" must be one of: ${rule.enum.join(', ')}.`;
+    // Only primitive entries can be checked (an object entry is a fresh value identity comparison cannot match),
+    // and only a primitive value is checked against them: a mixed enum still constrains its primitive entries.
+    if (Array.isArray(rule.enum) && (value === null || typeof value !== 'object')) {
+      const allowed = rule.enum.filter((v) => v === null || typeof v !== 'object');
+      if (allowed.length && !allowed.includes(value)) return `Tool ${schema.name}: argument "${key}" must be one of: ${allowed.join(', ')}.`;
+    }
   }
   return null;
 }

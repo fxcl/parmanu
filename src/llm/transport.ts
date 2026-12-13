@@ -26,11 +26,49 @@ export function networkFailure(e: { name?: string; code?: unknown }, baseUrl: st
   return code ?? e.name ?? 'network error';
 }
 
-/** The body of a failed response. It is read to classify the failure and never quoted: error messages reach the model. */
-export async function bodyText(res: Response): Promise<string> {
+/**
+ * The start of a failed response's body, at most `limit` bytes of it. It is read to classify the failure and never
+ * quoted: error messages reach the model. Read through a reader where there is one, so a body without an end is
+ * not held whole in memory just to look at its start.
+ */
+export async function bodyText(res: Response, limit = 4096): Promise<string> {
+  let reader;
   try {
-    return await res.text();
+    reader = res.body?.getReader();
   } catch {
-    return '';
+    reader = undefined;
   }
+  if (!reader) {
+    try {
+      // No reader to stop early with: the body is already in hand, so only the returned text is bounded.
+      return (await res.text()).slice(0, limit);
+    } catch {
+      return '';
+    }
+  }
+  const decoder = new TextDecoder();
+  let text = '';
+  let total = 0;
+  try {
+    while (total < limit) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const slice = value.subarray(0, limit - total);
+      // Streaming decode: a character split by a chunk (or by the limit) is held until the rest of it arrives.
+      text += decoder.decode(slice, { stream: true });
+      total += slice.length;
+    }
+    text += decoder.decode();
+  } catch {
+    // What was read before the stream failed still classifies the failure; the finally cancels the rest.
+  } finally {
+    // Stop a body that goes on past the limit (or failed) instead of leaving its stream and connection held.
+    try {
+      await reader.cancel();
+    } catch {
+      /* already closed or errored */
+    }
+    reader.releaseLock();
+  }
+  return text;
 }

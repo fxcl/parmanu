@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { atCheckpoint, restoreCheckpoint, takeCheckpoint } from '../../src/agent/checkpoint';
+import { atCheckpoint, filesProblem, restoreCheckpoint, takeCheckpoint, writeFiles } from '../../src/agent/checkpoint';
 import { snapshotBaseline } from '../../src/git/git';
 import { execPrefix, runShell, shellArgv } from '../../src/tools/shell';
 import { makeRepo } from '../helpers/repo';
@@ -142,6 +142,57 @@ describe('checkpoint', () => {
     expect(readFileSync(join(root, 'untracked.txt'), 'utf8')).toBe('keep\n');
     expect(restoreCheckpoint(root, 'a'.repeat(64), { files: { 'a.txt': null }, diff: '' })).toBe('the checkpoint names a commit the repository no longer has');
     expect(existsSync(join(root, 'a.txt'))).toBe(true);
+  });
+
+  test('a link swapped in after the plan check refuses the whole write, with nothing written', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n', 'b.txt': 'b0\n' });
+    const outside = mkdtempSync(join(tmpdir(), 'parmanu-outside-'));
+    writeFileSync(join(outside, 'target.txt'), 'keep\n');
+    const plan = { 'a.txt': 'a1\n', 'b.txt': 'b1\n' };
+    expect(filesProblem(root, plan)).toBeNull();
+    rmSync(join(root, 'b.txt'));
+    symlinkSync(join(outside, 'target.txt'), join(root, 'b.txt'));
+    expect(writeFiles(root, plan)).toBe('b.txt: it is a symbolic link now');
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a0\n');
+    expect(readFileSync(join(outside, 'target.txt'), 'utf8')).toBe('keep\n');
+    // A parent directory swapped for a link is refused the same way, before anything is made under it.
+    const nested = { 'dir/f.txt': 'x\n' };
+    expect(filesProblem(root, nested)).toBeNull();
+    symlinkSync(outside, join(root, 'dir'));
+    expect(writeFiles(root, nested)).toBe('dir/f.txt: dir is a symbolic link now');
+    expect(existsSync(join(outside, 'f.txt'))).toBe(false);
+  });
+
+  test('a refused write plan creates no files or directories and truncates nothing', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n', 'b.txt': 'b0\n' });
+    const outside = mkdtempSync(join(tmpdir(), 'parmanu-outside-'));
+    writeFileSync(join(outside, 'target.txt'), 'keep\n');
+    rmSync(join(root, 'b.txt'));
+    symlinkSync(join(outside, 'target.txt'), join(root, 'b.txt'));
+    const plan = { 'newdir/new.txt': 'x\n', 'created.txt': 'y\n', 'a.txt': 'a1\n', 'b.txt': 'b1\n' };
+    expect(writeFiles(root, plan)).toBe('b.txt: it is a symbolic link now');
+    expect(existsSync(join(root, 'newdir'))).toBe(false);
+    expect(existsSync(join(root, 'created.txt'))).toBe(false);
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a0\n');
+    expect(readFileSync(join(outside, 'target.txt'), 'utf8')).toBe('keep\n');
+  });
+
+  test('a restore whose revert would recreate a parent path as a file still puts the checkpoint back whole', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n', sub: 'base\n' });
+    const base = snapshotBaseline(root);
+    rmSync(join(root, 'sub'));
+    mkdirSync(join(root, 'sub'));
+    writeFileSync(join(root, 'sub', 'f.txt'), 'x1\n');
+    writeFileSync(join(root, 'a.txt'), 'a1\n');
+    const cp = takeCheckpoint(root, base);
+    // The tree wanders on: the checkpoint's directory is gone entirely, so the revert step would
+    // recreate `sub` as the base's file before the checkpoint's own files are written.
+    writeFileSync(join(root, 'a.txt'), 'a2\n');
+    rmSync(join(root, 'sub', 'f.txt'));
+    rmdirSync(join(root, 'sub'));
+    expect(restoreCheckpoint(root, base, cp)).toBeNull();
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a1\n');
+    expect(readFileSync(join(root, 'sub', 'f.txt'), 'utf8')).toBe('x1\n');
   });
 });
 

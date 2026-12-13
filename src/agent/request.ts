@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import type { ChatRequest, Message, ToolSchema } from '../llm/types';
 import { turnFacts } from './facts';
-import { estimate, shrinkToolResults } from './session';
+import { estimate, shrinkToolResults, type RequestOnly } from './session';
 import { schemasFor } from './schemas';
 import type { State } from './state';
 
@@ -77,16 +77,23 @@ export function fitRequestToWindow(req: ChatRequest, window: number): ChatReques
 export type TurnRequestOptions = Omit<ChatRequest, 'messages' | 'tools'>;
 
 export interface RequestSizes {
-  requestOnly: { tools: number; harness: number };
+  requestOnly: RequestOnly;
   outputTokens: number;
 }
 
-/** The sizes compaction needs, without hashing the stable parts for a ledger entry. */
-export function estimateTurnRequest(a: State, opts: TurnRequestOptions): RequestSizes {
+/** The one assembly both turn entry points share, so sizing and sending cannot drift apart. */
+function turnParts(a: State, opts: TurnRequestOptions): { context: Message; tools: ToolSchema[]; request: ChatRequest } {
   const context: Message = { role: 'user', content: turnFacts(a) };
   const tools = schemasFor(a.deps);
-  const request: ChatRequest = { messages: [...a.session.messages, context], tools, ...opts };
-  return { requestOnly: { tools: toolsTokens(tools), harness: estimate(context) }, outputTokens: estimateOutputTokens(request) };
+  return { context, tools, request: { messages: [...a.session.messages, context], tools, ...opts } };
+}
+
+const requestOnlyOf = (context: Message, tools: ToolSchema[]) => ({ tools: toolsTokens(tools), harness: estimate(context) });
+
+/** The sizes compaction needs, without hashing the stable parts for a ledger entry. */
+export function estimateTurnRequest(a: State, opts: TurnRequestOptions): RequestSizes {
+  const { context, tools, request } = turnParts(a, opts);
+  return { requestOnly: requestOnlyOf(context, tools), outputTokens: estimateOutputTokens(request) };
 }
 
 export interface BuiltTurnRequest {
@@ -94,7 +101,7 @@ export interface BuiltTurnRequest {
   /** Input tokens that are not in Session.messages: the current harness state and the tool schemas. */
   unpersistedTokens: number;
   /** The request-only parts, kept separate so an old usage record can discount only what it counted. */
-  requestOnly: { tools: number; harness: number };
+  requestOnly: RequestOnly;
   metadata: RequestMetadata;
 }
 
@@ -103,11 +110,9 @@ export interface BuiltTurnRequest {
  * at the end, and is rebuilt next turn instead of accumulating in the history.
  */
 export function buildTurnRequest(a: State, opts: TurnRequestOptions): BuiltTurnRequest {
-  const context: Message = { role: 'user', content: turnFacts(a) };
-  const request: ChatRequest = { messages: [...a.session.messages, context], tools: schemasFor(a.deps), ...opts };
+  const { context, tools, request } = turnParts(a, opts);
   const metadata = requestMetadata(request, context);
-  const section = (id: string) => metadata.sections.find((s) => s.id === id)?.tokens ?? 0;
-  const requestOnly = { tools: section('tools'), harness: section('harness') };
+  const requestOnly = requestOnlyOf(context, tools);
   return {
     request,
     unpersistedTokens: requestOnly.tools + requestOnly.harness,

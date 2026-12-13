@@ -1,6 +1,6 @@
 import { isUtf8 } from 'node:buffer';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { closeSync, constants, existsSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs';
+import { isAbsolute, join, relative } from 'node:path';
 import { changedFiles, git, revertFiles } from '../git/git';
 
 /**
@@ -57,7 +57,7 @@ const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
  * only a removal may end on one (it removes the link). And a checkpoint file is data in the run directory, which the
  * project's own tools can write: its paths are not trusted to stay inside the project or out of .git.
  */
-export function writeProblem(root: string, writes: string[], removals: string[]): string | null {
+function writeProblem(root: string, writes: string[], removals: string[]): string | null {
   const real = realpathSync(root);
   const kinds = new Map<string, 'link' | 'dir' | 'file' | 'missing'>();
   const kind = (abs: string): 'link' | 'dir' | 'file' | 'missing' => {
@@ -127,10 +127,86 @@ export function damagedCheckpoint(cp: Checkpoint): boolean {
 /** A restore's write plan: each path's content, or null to remove the file. */
 export type Writes = Record<string, string | Buffer | null>;
 
-function put(root: string, f: string, content: string | Buffer): void {
-  const abs = join(root, f);
-  mkdirSync(dirname(abs), { recursive: true });
-  writeFileSync(abs, content);
+/**
+ * The no-follow flag, where the platform has one. It is absent on Windows, where there is no dirfd-relative open
+ * either, so there the per-component recheck in swapProblem is the only guard and a swap landing between that
+ * recheck and the open can still slip through; everywhere else the open itself enforces it.
+ */
+const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+
+/**
+ * Why one path cannot be written or removed as the tree is now, rechecked at write time: the plan check named
+ * links, and one swapped in since must not redirect the write. Missing parent directories are made one component
+ * at a time, so no step ever follows a link to create the next. A removal may end on a link (it removes the link).
+ * With `makeMissing` false nothing is created: a missing component ends the check there, since nothing below it
+ * can exist yet, so a whole plan can be rechecked before a directory is made or a file created empty.
+ */
+function swapProblem(root: string, f: string, end: 'write' | 'remove', makeMissing = true): string | null {
+  const parts = f.split(/[/\\]/);
+  for (let i = 0; i < parts.length; i++) {
+    const abs = join(root, ...parts.slice(0, i + 1));
+    const above = parts.slice(0, i + 1).join('/');
+    const last = i === parts.length - 1;
+    let st: ReturnType<typeof lstatSync> | undefined;
+    try {
+      st = lstatSync(abs);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return `${f}: ${above} cannot be checked`;
+      if (last || !makeMissing) return null;
+      try {
+        mkdirSync(abs);
+      } catch {
+        /* created, replaced or removed since: the lstat below reports what is there now */
+      }
+      try {
+        st = lstatSync(abs);
+      } catch {
+        return `${f}: ${above} cannot be checked`;
+      }
+    }
+    if (st.isSymbolicLink() && !(last && end === 'remove')) return last ? `${f}: it is a symbolic link now` : `${f}: ${above} is a symbolic link now`;
+    if (!last && !st.isDirectory()) return `${f}: ${above} is a file now, not a directory`;
+    if (last && st.isDirectory()) return `${f}: it is a directory now`;
+  }
+  return null;
+}
+
+/** Opens one file of the plan for writing, without truncating it yet (see writeFiles). */
+function openPut(root: string, f: string): number | string {
+  const problem = swapProblem(root, f, 'write');
+  if (problem) return problem;
+  let fd: number;
+  try {
+    fd = openSync(join(root, f), constants.O_WRONLY | constants.O_CREAT | NOFOLLOW);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ELOOP') return `${f}: it is a symbolic link now`;
+    throw e;
+  }
+  // O_NOFOLLOW protects the last component only; a parent swapped between swapProblem and open could still
+  // redirect it. Check the opened path before writing: the fd stays on the inode opened here even if the path
+  // is swapped again after this.
+  try {
+    const inside = relative(realpathSync(root), realpathSync(join(root, f)));
+    if (inside.startsWith('..') || isAbsolute(inside)) {
+      closeSync(fd);
+      return `${f}: it is outside the project now`;
+    }
+  } catch {
+    closeSync(fd);
+    return `${f}: it cannot be checked after opening`;
+  }
+  return fd;
+}
+
+/** Truncates one already-open file and writes the whole buffer to it. A short write is retried until the buffer is out. */
+function writeFd(fd: number, buf: Buffer): void {
+  ftruncateSync(fd, 0);
+  let off = 0;
+  while (off < buf.length) {
+    const n = writeSync(fd, buf, off, buf.length - off);
+    if (n <= 0) throw new Error('writing a restored file made no progress');
+    off += n;
+  }
 }
 
 /** Why writeFiles would write nothing, checked before anything is. */
@@ -145,16 +221,40 @@ export function filesProblem(root: string, files: Writes): string | null {
 
 /**
  * Writes every file in the plan (null removes it), all of their paths checked before the first one is written.
- * Returns why nothing was written, when one of them cannot be written as the tree is now.
+ * Returns why the plan was refused before any file was truncated or removed. A directory or empty file opened
+ * earlier in the plan can remain if the tree changes midway.
  */
 export function writeFiles(root: string, files: Writes): string | null {
   const problem = filesProblem(root, files);
   if (problem) return problem;
+  // Every path is rechecked without creating anything first, and only then reopened, so a link swapped in
+  // since the plan check refuses the whole plan before a directory is made or a file created empty.
   for (const [f, content] of Object.entries(files)) {
-    if (content === null) rmSync(join(root, f), { force: true });
-    else put(root, f, content);
+    const p = swapProblem(root, f, content === null ? 'remove' : 'write', false);
+    if (p) return p;
   }
-  return null;
+  // Every path is reopened and rechecked before anything is truncated or removed, so a link swapped in since
+  // the plan check refuses content writes; a directory or empty file may have been created before the refusal.
+  const opened: { fd: number; buf: Buffer }[] = [];
+  const removalsToMake: string[] = [];
+  try {
+    for (const [f, content] of Object.entries(files)) {
+      if (content === null) {
+        const p = swapProblem(root, f, 'remove', false);
+        if (p) return p;
+        removalsToMake.push(f);
+      } else {
+        const fd = openPut(root, f);
+        if (typeof fd === 'string') return fd;
+        opened.push({ fd, buf: Buffer.isBuffer(content) ? content : Buffer.from(content) });
+      }
+    }
+    for (const f of removalsToMake) rmSync(join(root, f), { force: true });
+    for (const { fd, buf } of opened) writeFd(fd, buf);
+    return null;
+  } finally {
+    for (const { fd } of opened) closeSync(fd);
+  }
 }
 
 /** The files that go back to the base: those the checkpoint has as deleted, and those made after it. */
@@ -193,8 +293,40 @@ export function checkpointProblem(root: string, base: string, cp: Checkpoint): s
 export function restoreCheckpoint(root: string, base: string, cp: Checkpoint): string | null {
   const problem = checkpointProblem(root, base, cp);
   if (problem) return problem;
-  revertFiles(root, base, removals(root, base, cp));
-  for (const [f, content] of Object.entries(cp.files)) if (content !== null) put(root, f, content);
-  for (const [f, b64] of Object.entries(cp.binary ?? {})) put(root, f, Buffer.from(b64, 'base64'));
-  return null;
+  const writes: [string, Buffer][] = [];
+  for (const [f, content] of Object.entries(cp.files)) if (content !== null) writes.push([f, Buffer.from(content)]);
+  for (const [f, b64] of Object.entries(cp.binary ?? {})) writes.push([f, Buffer.from(b64, 'base64')]);
+  // A path the checkpoint writes itself is never reverted to the base, and neither is its ancestor: reverting
+  // an ancestor recreates the base's file where the checkpoint has a directory, deleting the file opened
+  // below it (the write would land in an unlinked file and the restored tree would lose it).
+  const writePaths = writes.map(([w]) => w.replaceAll('\\', '/'));
+  const underWrite = (p: string) => {
+    const n = p.replaceAll('\\', '/');
+    return writePaths.some((w) => w === n || w.startsWith(`${n}/`));
+  };
+  const revertPaths = removals(root, base, cp).filter((p) => !underWrite(p));
+  // Rechecked and opened before the revert, not after it: the revert recreates removed paths from the base,
+  // which can put a file where a checkpoint file needs a directory, and a link swapped in meanwhile must
+  // refuse the restore before anything has been reverted or written.
+  for (const [f] of writes) {
+    const p = swapProblem(root, f, 'write', false);
+    if (p) return p;
+  }
+  for (const f of revertPaths) {
+    const p = swapProblem(root, f, 'remove', false);
+    if (p) return p;
+  }
+  const opened: { fd: number; buf: Buffer }[] = [];
+  try {
+    for (const [f, buf] of writes) {
+      const fd = openPut(root, f);
+      if (typeof fd === 'string') return fd;
+      opened.push({ fd, buf });
+    }
+    revertFiles(root, base, revertPaths);
+    for (const { fd, buf } of opened) writeFd(fd, buf);
+    return null;
+  } finally {
+    for (const { fd } of opened) closeSync(fd);
+  }
 }

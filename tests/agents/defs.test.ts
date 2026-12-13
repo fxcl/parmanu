@@ -44,9 +44,13 @@ describe('agent files', () => {
     const home = tmp('parmanu-agents-home-');
     agent(join(home, '.claude', 'agents'), 'fast_reviewer.md', '---\nname: fast_reviewer\ndescription: Reviews fast\n---\nGo.\n');
     agent(join(home, '.claude', 'agents'), 'bad.name.md', '---\nname: bad.name\ndescription: x\n---\nx\n');
+    agent(join(home, '.claude', 'agents'), 'trailing.md', '---\nname: trailing-\ndescription: x\n---\nx\n');
     const { agents, warnings } = discoverAgents({ env: { ANU_HOME: tmp('parmanu-agents-nh-') }, root: tmp('parmanu-agents-root-'), trusted: false, includeGlobal: true, home });
     expect(agents.map((a) => a.name)).toEqual(['fast_reviewer', 'general-purpose', 'explore']);
-    expect(warnings).toEqual([expect.stringContaining('"bad.name" must be lowercase letters, digits, underscores and dashes')]);
+    expect(warnings).toEqual([
+      expect.stringContaining('"bad.name" must be lowercase letters, digits, underscores and dashes'),
+      expect.stringContaining('"trailing-" must be lowercase letters, digits, underscores and dashes'),
+    ]);
   });
 
   test("Claude Code tool names become parmanu's; a YAML list works; model inherit is the chat's model", () => {

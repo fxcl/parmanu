@@ -28,6 +28,21 @@ function readStart(path: string): string {
   }
 }
 
+/** Removes a hook's temp directory; one still held open by a background process is retried shortly after. */
+function removeDir(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+    setTimeout(() => {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        /* what is left stays in the temp dir */
+      }
+    }, 5000).unref?.();
+  }
+}
+
 /** Runs one hook command through the shell with the event's JSON on stdin, as Claude Code does. */
 export function runHookCommand(command: string, input: unknown, cwd: string, timeoutMs: number): Promise<HookRun> {
   return new Promise((resolve) => {
@@ -54,13 +69,7 @@ export function runHookCommand(command: string, input: unknown, cwd: string, tim
           /* the file was never opened */
         }
       }
-      if (dir) {
-        try {
-          rmSync(dir, { recursive: true, force: true });
-        } catch {
-          /* what is left stays in the temp dir */
-        }
-      }
+      if (dir) removeDir(dir);
       return resolve({ code: null, stdout: '', stderr: (e as Error).message, timedOut: false });
     }
     // The child has its own copies of the files now; ours would keep them in use, which keeps them on disk on Windows.
@@ -81,11 +90,8 @@ export function runHookCommand(command: string, input: unknown, cwd: string, tim
       } catch (e) {
         stderr += `the hook's output could not be read: ${(e as Error).message}`;
       }
-      try {
-        rmSync(dir, { recursive: true, force: true });
-      } catch {
-        // A background process may still have the files open on Windows; what is left stays in the temp dir.
-      }
+      // A background process may still have the files open on Windows; removal is retried shortly after.
+      removeDir(dir);
       resolve({ code, stdout, stderr, timedOut });
     };
     // A hung hook is killed with its children, by PID; its output so far is kept.

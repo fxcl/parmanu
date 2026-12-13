@@ -166,7 +166,7 @@ export class OpenAIClient implements LLM {
         });
         if (res.ok) return this.onDelta ? await readStream(res, this.onDelta) : await res.json();
         // The body is read only to tell the failures apart; an unreadable one still reports the status.
-        const detail = res.status === 413 ? '' : (await bodyText(res)).slice(0, 4096);
+        const detail = res.status === 413 ? '' : await bodyText(res);
         if (res.status === 413 || isContextOverflow(detail, res.status)) {
           // Resending cannot make the prompt fit, so this is not retried whatever the status.
           throw new ContextOverflowError(`LLM request rejected: the context no longer fits the model's window (HTTP ${res.status})`);

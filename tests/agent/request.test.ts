@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { type AgentDeps } from '../../src/agent/agent';
-import { buildTurnRequest, estimateInputTokens, estimateTotalTokens, fitRequestToWindow } from '../../src/agent/request';
+import { buildTurnRequest, estimateInputTokens, estimateTotalTokens, estimateTurnRequest, fitRequestToWindow } from '../../src/agent/request';
 import { Session, estimate } from '../../src/agent/session';
 import { newState } from '../../src/agent/state';
 import { snapshotBaseline } from '../../src/git/git';
@@ -117,16 +117,33 @@ describe('request budget', () => {
     expect([...b.written]).toEqual(['helper.js']);
   });
 
-  test('an old session rebuilds written files from its ledger', async () => {
+  test('sizing a request without building it gives the sizes building it would', () => {
+    const a = state();
+    for (const opts of [{ maxTokens: 500 }, { maxTokens: 500, think: false as const, thinkBudget: 100 }, { thinkBudget: 300 }]) {
+      const built = buildTurnRequest(a, opts);
+      const sized = estimateTurnRequest(a, opts);
+      expect(sized.requestOnly.tools).toBe(built.requestOnly.tools);
+      // The harness block carries the seconds left, which may tick over between the two calls.
+      expect(Math.abs(sized.requestOnly.harness - built.requestOnly.harness)).toBeLessThanOrEqual(1);
+      expect(sized.outputTokens).toBe(built.metadata.outputTokens);
+    }
+  });
+
+  test('an old session rebuilds written files from its ledger, in the form the tools record', async () => {
     const { persisted, restoreState } = await import('../../src/agent/state');
     const a = state();
-    a.deps.ledger.append('tool_call', { turn: 1, name: 'write', args: { path: 'helper.js' }, ok: true });
     const st = { ...persisted(a) };
     delete (st as { written?: unknown }).written;
     const b = state();
-    b.deps.ledger.append('tool_call', { turn: 1, name: 'write', args: { path: 'helper.js' }, ok: true });
+    b.deps.ledger.append('tool_call', { turn: 1, name: 'write', args: { path: './sub/../helper.js' }, ok: true });
+    b.deps.ledger.append('tool_call', { turn: 1, name: 'edit', args: { path: join(b.deps.root, 'abs.js') }, ok: true });
+    b.deps.ledger.append('tool_call', { turn: 1, name: 'write', path: 'direct.js', args: {}, ok: true });
+    b.deps.ledger.append('tool_call', { turn: 1, name: 'write', args: { path: 'failed.js' }, ok: false });
+    b.deps.ledger.append('tool_call', { turn: 1, name: 'read', args: { path: 'read.js' }, ok: true });
+    const clipped = JSON.stringify({ path: 'src\\win.ts', content: 'x'.repeat(4000) }).slice(0, 1500);
+    b.deps.ledger.append('tool_call', { turn: 1, name: 'notebook_edit', args: { _truncated: clipped }, ok: true });
     restoreState(b, st);
-    expect([...b.written]).toEqual(['helper.js']);
+    expect([...b.written].sort()).toEqual(['abs.js', 'direct.js', 'helper.js', 'src/win.ts']);
   });
 
   test('open todos are current state, while completed todos stay out of the request', () => {

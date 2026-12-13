@@ -7,7 +7,8 @@ import type { Ledger } from '../ledger/ledger';
 import type { Profile } from '../llm/profiles';
 import type { LLM } from '../llm/types';
 import type { LibIndex } from '../libindex/index';
-import type { Tool, ToolContext } from '../tools/types';
+import { relative } from 'node:path';
+import { norm, resolveInRoot, type Tool, type ToolContext } from '../tools/types';
 import { budgetFor, type Budget } from './window';
 import { Loops, Repeats } from './guards';
 import { Thrash, type Best } from './thrash';
@@ -274,16 +275,36 @@ export function newState(deps: AgentDeps, session: Session, task: string, base: 
   };
 }
 
+/** A written path in the form the set is kept in: the repository-relative one the file tools recorded. */
+function canonicalWritten(root: string, path: string): string | null {
+  try {
+    return norm(relative(root, resolveInRoot(root, path)));
+  } catch {
+    return null;
+  }
+}
+
 /** Old sessions have no written set; their ledger still names the file tools that succeeded. */
-function writtenFromLedger(ledger: Ledger): Set<string> {
+function writtenFromLedger(ledger: Ledger, root: string): Set<string> {
   const out = new Set<string>();
   for (const r of ledger.all()) {
-    if (r.t !== 'tool_call' || r.ok === false || (r.name !== 'write' && r.name !== 'edit' && r.name !== 'notebook_edit')) continue;
+    if (r.t !== 'tool_call' || r.ok !== true || (r.name !== 'write' && r.name !== 'edit' && r.name !== 'notebook_edit')) continue;
     const args = r.args;
     if (!args || typeof args !== 'object') continue;
     const a = args as Record<string, unknown>;
-    const path = typeof a.path === 'string' ? a.path : typeof a._truncated === 'string' ? a._truncated.match(/"path"\s*:\s*"([^"]+)"/)?.[1] : undefined;
-    if (path) out.add(path.replaceAll('\\', '/'));
+    const captured = typeof a._truncated === 'string' ? a._truncated.match(/"path"\s*:\s*"((?:\\.|[^"\\])*)"/)?.[1] : undefined;
+    let oldPath: string | undefined = captured;
+    if (captured !== undefined) {
+      try {
+        const decoded: unknown = JSON.parse(`"${captured}"`);
+        if (typeof decoded === 'string') oldPath = decoded;
+      } catch {
+        /* keep the captured text */
+      }
+    }
+    const path = typeof r.path === 'string' ? r.path : typeof a.path === 'string' ? a.path : oldPath;
+    const canonical = path ? canonicalWritten(root, path) : null;
+    if (canonical) out.add(canonical);
   }
   return out;
 }
@@ -306,8 +327,11 @@ export function restoreState(a: State, st: Persisted): void {
   a.sent = st.sent ?? [];
   const written = (st as { written?: unknown }).written;
   a.written = Array.isArray(written)
-    ? new Set(written.filter((p): p is string => typeof p === 'string'))
-    : writtenFromLedger(a.deps.ledger);
+    ? new Set(written.flatMap((p) => {
+        const canonical = typeof p === 'string' ? canonicalWritten(a.deps.root, p) : null;
+        return canonical ? [canonical] : [];
+      }))
+    : writtenFromLedger(a.deps.ledger, a.deps.root);
   a.packet = st.packet ?? taskMessage(a.task, repoOverview(a.deps.root, 1500), a.deps.window) + projectCheckNote(a.deps);
   if (a.looper) {
     a.looper.pass = st.loopPass ?? 1;

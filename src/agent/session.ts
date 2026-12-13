@@ -24,6 +24,12 @@ export type SessionRecord =
 export const estimate = (m: Message) =>
   Math.ceil((m.content.length + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0)) / 3.2) + 6 + 1024 * (m.images?.length ?? 0);
 
+/** Input tokens a request carries outside the stored messages: the tool schemas and the current harness state. */
+export interface RequestOnly {
+  tools: number;
+  harness: number;
+}
+
 export class Session {
   messages: Message[] = [];
   /** Prompt tokens the server counted for the first `measuredCount` messages. */
@@ -107,7 +113,7 @@ export class Session {
   }
 
   /** Prompt tokens the current conversation would take: the server's last count plus an estimate of what was added. */
-  tokens(requestOnly?: { tools: number; harness: number }): number {
+  tokens(requestOnly?: RequestOnly): number {
     // Old usage records include the tools but do not break out their cost. Do not add them twice.
     const extra = (requestOnly?.tools ?? 0) + (requestOnly?.harness ?? 0);
     const known = this.measuredCount <= this.messages.length ? Math.max(0, this.measured - (this.unpersisted ?? requestOnly?.tools ?? 0)) : 0;

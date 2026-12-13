@@ -41,6 +41,61 @@ describe('Cleaner', () => {
     expect(c.push('be\x1b(')).toBe('be');
     expect(c.push('Bfore')).toBe('fore');
   });
+
+  test('DCS/SOS/PM/APC strings split between pieces are held until their BEL', () => {
+    for (const kind of ['P', 'X', '^', '_']) {
+      const c = new Cleaner();
+      expect(c.push(`a\x1b${kind}`)).toBe('a');
+      expect(c.push('payload\x07after')).toBe('after');
+    }
+  });
+
+  test('DCS/SOS/PM/APC strings split between pieces end on ST too', () => {
+    for (const kind of ['P', 'X', '^', '_']) {
+      const c = new Cleaner();
+      expect(c.push(`a\x1b${kind}payload\x1b`)).toBe('a');
+      expect(c.push('\\after')).toBe('after');
+    }
+  });
+
+  test('an escape that never ends is cleaned away past a bound instead of buffered whole', () => {
+    const c = new Cleaner();
+    expect(c.push(`a\x1b]52;c;${'x'.repeat(9000)}`)).toBe('a');
+    // The sequence has not ended, so the next piece is still its payload, not new text.
+    expect(c.push('after')).toBe('');
+    expect(c.push('tail\x07after')).toBe('after');
+  });
+
+  test('an unterminated CSI past the bound is dropped whole, parameters and all', () => {
+    const c = new Cleaner();
+    expect(c.push(`a\x1b[${'3'.repeat(9000)}`)).toBe('a');
+    // The next piece's first final byte ends the dropped sequence; only what follows it is text.
+    expect(c.push('mafter')).toBe('after');
+    // Grown piece by piece past the bound, the held sequence goes the same way.
+    const d = new Cleaner();
+    expect(d.push('b\x1b[')).toBe('b');
+    expect(d.push('3'.repeat(9000))).toBe('');
+    expect(d.push('mafter')).toBe('after');
+  });
+
+  test('an over-limit sequence keeps discarding its continuation in later pieces until it ends', () => {
+    const c = new Cleaner();
+    expect(c.push(`a\x1b]52;c;${'x'.repeat(9000)}`)).toBe('a');
+    expect(c.push('still-the-payload')).toBe('');
+    expect(c.push('more\x07after')).toBe('after');
+
+    const d = new Cleaner();
+    expect(d.push('b\x1b[')).toBe('b');
+    expect(d.push('3'.repeat(9000))).toBe('');
+    expect(d.push('999')).toBe('');
+    expect(d.push('mseed')).toBe('seed');
+
+    // The ST form of ending an OSC, split across pieces.
+    const e = new Cleaner();
+    expect(e.push(`a\x1b]52;c;${'x'.repeat(9000)}`)).toBe('a');
+    expect(e.push('payload\x1b')).toBe('');
+    expect(e.push('\\after')).toBe('after');
+  });
 });
 
 describe('clean', () => {
