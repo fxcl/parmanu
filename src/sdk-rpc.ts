@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
-/** What a prompt's turn ends with: the same shape as RunResult in src/foreman/shared.ts (a test keeps them equal). */
+/** What a prompt's turn ends with: the same shape as RunResult in src/run/types.ts (a test keeps them equal). */
 export interface RpcRunResult {
   status: 'done' | 'failed' | 'stopped' | 'infra_error';
   verified: boolean;

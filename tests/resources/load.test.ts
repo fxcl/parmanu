@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { trustProject } from '../../src/models/registry';
+import { trustProject } from '../../src/config/trust';
 import { loadResources, systemFor, toolsFor } from '../../src/resources/load';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 

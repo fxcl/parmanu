@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Ledger } from '../ledger/ledger';
-import { buildSession, type Session, type SessionSetup } from '../session/build';
+import { buildSession, type BuiltSession, type SessionSetup } from '../session/build';
 import { registerRunsDir } from '../sessions/index';
 import { VERSION } from '../version';
 import { App } from './app';
-import { COMMANDS } from './commands';
+import { COMMANDS } from './command-defs';
 import { TuiAsker } from './dialog';
 import { addHistory, historyPath, loadHistory } from './history';
 import { setPalette } from './style';
@@ -32,7 +32,7 @@ export async function runChat(o: ChatLaunch): Promise<number> {
   // The asker opens dialogs in the app; the app is made after the runtime, so the asker looks it up when asked.
   let app: App | null = null;
   // Notification hooks hear each time a dialog waits on the user.
-  let session: Session | null = null;
+  let session: BuiltSession | null = null;
   const asker = new TuiAsker(
     (spec) => (app ? app.pick(spec) : Promise.resolve(null)),
     (message, type) => {

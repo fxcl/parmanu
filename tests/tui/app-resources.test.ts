@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HeadlessAsker } from '../../src/ask/asker';
 import { DEFAULT_ENV } from '../../src/config/settings';
-import { isTrusted } from '../../src/models/registry';
+import { isTrusted } from '../../src/config/trust';
 import type { Resources } from '../../src/resources/load';
 import { ChatRuntime } from '../../src/runtime/chat';
 import { App } from '../../src/tui/app';

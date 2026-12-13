@@ -51,6 +51,22 @@ describe('sdk', () => {
     await s.close();
   });
 
+  test('ANU_LIBINDEX=0 skips the library index and still answers', async () => {
+    const { root, env } = place();
+    const libDir = join(root, 'libindex-store');
+    const s = await createSession({
+      cwd: root,
+      env: { ...env, ANU_LIBINDEX: '0', ANU_LIBINDEX_DIR: libDir },
+      model: 'fake-model',
+      includeGlobal: false,
+      makeLLM: () => new FakeLLM([say('no index needed')]),
+    });
+    expect((await s.prompt('hi'))?.summary).toBe('no index needed');
+    await s.close();
+    const { existsSync } = await import('node:fs');
+    expect(existsSync(libDir)).toBe(false);
+  });
+
   test('createSession needs a model', async () => {
     const { root, env } = place();
     let err = '';

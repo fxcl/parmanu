@@ -44,14 +44,13 @@ import {
   logGates,
   notesOf,
   requireSummary,
-  type RunDeps,
-  type RunResult,
   type RunState,
   setupRun,
   STOP,
   taskCard,
   workingSetTokens,
 } from './shared';
+import type { RunDeps, RunResult } from '../run/types';
 
 const REPLAN = 'Replan';
 const SKIP = 'Skip this step';

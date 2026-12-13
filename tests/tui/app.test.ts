@@ -5,7 +5,7 @@ import { HeadlessAsker } from '../../src/ask/asker';
 import { DEFAULT_ENV } from '../../src/config/settings';
 import type { ChatResult, LLM } from '../../src/llm/types';
 import { ChatRuntime } from '../../src/runtime/chat';
-import { HELP } from '../../src/tui/commands';
+import { HELP } from '../../src/tui/command-defs';
 import { App } from '../../src/tui/app';
 import type { RunStatus } from '../../src/tui/statusline';
 import { call, FakeLLM, say } from '../helpers/fake-llm';

@@ -1,7 +1,7 @@
 import type { Resources } from '../resources/load';
 import { expandTemplate, splitArgs } from '../resources/prompts';
 import { skillMessage } from '../resources/skills';
-import { COMMANDS } from './commands';
+import { COMMANDS } from './command-defs';
 
 const isBuiltin = (name: string) => COMMANDS.some((c) => c.name === name || c.aliases?.includes(name));
 

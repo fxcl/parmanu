@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import type { Env } from '../config/settings';
-import { isTrusted } from '../models/registry';
+import { isTrusted } from '../config/trust';
 import { addMarketplace, install, listMarketplaces, removeMarketplace, updateMarketplaces } from './marketplace';
 import { packageResources, summary } from './resources';
 import { readManifest, removePackage, type StoreCtx, storeBase, updatePackages } from './store';

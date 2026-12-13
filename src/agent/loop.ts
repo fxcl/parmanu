@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { dirname, join } from 'node:path';
 import { repoOverview } from '../brief/workingset';
 import { trimOutput } from '../capsule/trim';
-import type { RunResult, RunStatus } from '../foreman/shared';
+import type { RunResult, RunStatus } from '../run/types';
 import { changedFiles, fileAtRef, git, isRepo, snapshotBaseline } from '../git/git';
 import { Interrupted } from '../llm/abortable';
 import { ContextOverflowError, InfraError } from '../llm/client';

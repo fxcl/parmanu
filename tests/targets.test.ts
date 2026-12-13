@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { binName, HOMEPAGE, launcherTable, mainPackageJson, platformPackageJson, TARGETS, targetFor } from '../scripts/targets';
 
 describe('targets', () => {
@@ -60,12 +62,17 @@ describe('targets', () => {
 
   test('the main package exports the SDK: types and node get the bundle, bun the source', () => {
     const sdk = { types: './dist/sdk.d.ts', bun: './src/sdk.ts', default: './dist/sdk.js' };
-    expect(mainPackageJson({ description: 'd' }, '1.2.3').exports).toEqual({
+    const expected = {
       '.': sdk,
       './sdk': sdk,
+      './sdk-node': { types: './dist/sdk.d.ts', bun: './src/sdk-node.ts', default: './dist/sdk.js' },
       './src/*': './src/*',
       './package.json': './package.json',
-    });
+    };
+    expect(mainPackageJson({ description: 'd' }, '1.2.3').exports).toEqual(expected);
+    // The committed root package.json carries the same exports by hand; keep the copies from drifting.
+    const root = JSON.parse(readFileSync(join(import.meta.dir, '..', 'package.json'), 'utf8')) as { exports: unknown };
+    expect(root.exports).toEqual(expected);
   });
 
   test('the launcher table is one line of key and package pairs', () => {

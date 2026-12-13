@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HeadlessAsker } from '../../src/ask/asker';
 import { runForeman } from '../../src/foreman/foreman';
-import type { RunDeps } from '../../src/foreman/shared';
+import type { RunDeps } from '../../src/run/types';
 import { Ledger } from '../../src/ledger/ledger';
 import { InfraError } from '../../src/llm/client';
 import { profileFor } from '../../src/llm/profiles';

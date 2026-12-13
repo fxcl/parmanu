@@ -9,8 +9,8 @@ import type { Profile } from '../llm/profiles';
 import type { LLM } from '../llm/types';
 import { readMcpConfig, type McpServerConfig } from '../mcp/config';
 import { McpManager } from '../mcp/manager';
-import { isTrusted, loadRegistry, type Registry } from '../models/registry';
-import type { Level } from '../models/thinking';
+import { isTrusted } from '../config/trust';
+import { loadRegistry, type Level, type Registry } from '../models';
 import { type Mode, Permissions, readPermissions } from '../perm/policy';
 import { loadResources, type ResourceFlags, type Resources } from '../resources/load';
 import { ChatRuntime } from '../runtime/chat';
@@ -68,6 +68,9 @@ export interface Session {
   /** Warnings from loading the models, resources, settings, extensions and MCP config, in that order. */
   warnings: string[];
 }
+
+/** The assembled session; `BuiltSession` avoids confusion with src/sessions/ (run storage). */
+export type BuiltSession = Session;
 
 /**
  * Builds a chat session: resources, permissions, hooks, extensions and MCP servers, then the runtime. The MCP
@@ -153,7 +156,7 @@ export async function buildSession(o: SessionSetup, asker: Asker, reserved: stri
         lazy: o.env.ANU_MCP_LAZY === '1',
       })
     : undefined;
-  const runtime = new ChatRuntime({
+  const runtime: ChatRuntime = new ChatRuntime({
     root: o.root,
     env: o.env,
     model: o.model,

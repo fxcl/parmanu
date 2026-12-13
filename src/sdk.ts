@@ -5,19 +5,19 @@
  */
 import { type Asker, HeadlessAsker } from './ask/asker';
 import { applySettings, type Env } from './config/settings';
-import type { RunResult } from './foreman/shared';
+import type { RunResult } from './run/types';
 import { wireEvent } from './headless/print';
 import { resolveApiKey } from './llm/key';
 import type { Profile } from './llm/profiles';
 import type { LLM } from './llm/types';
-import { DEFAULT_BASE_URL } from './models/registry';
+import { DEFAULT_BASE_URL } from './models';
 import type { Mode } from './perm/policy';
-import type { ChatEvent, ChatRuntime } from './runtime/chat';
+import type { ChatEvent, ChatRuntimeApi } from './runtime/chat-api';
 import { buildSession } from './session/build';
 
 export type { Asker, ToolAnswer, ToolRequest } from './ask/asker';
-export type { RunResult } from './foreman/shared';
-export type { ChatEvent } from './runtime/chat';
+export type { RunResult } from './run/types';
+export type { ChatEvent } from './runtime/chat-api';
 export { RpcClient, type RpcRunResult, type RpcTransport } from './sdk-rpc';
 
 export interface SessionOptions {
@@ -50,7 +50,7 @@ export interface SessionOptions {
 export class ParmanuSession {
   constructor(
     /** The runtime underneath, for what this class does not wrap. */
-    readonly runtime: ChatRuntime,
+    readonly runtime: ChatRuntimeApi,
     private closeMcp: () => Promise<void>,
   ) {}
 

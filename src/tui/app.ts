@@ -1,13 +1,13 @@
 import type { Env } from '../config/settings';
-import type { ChatEvent, ChatRuntime } from '../runtime/chat';
+import type { ChatRuntime } from '../runtime/chat';
+import type { ChatEvent } from '../runtime/chat-api';
 import { banner } from './banner';
-import { costOf, formatCost } from '../models/cost';
-import type { Registry } from '../models/registry';
+import { costOf, formatCost, nextLevel, type Registry } from '../models';
 import type { Resources } from '../resources/load';
 import type { McpManager } from '../mcp/manager';
 import { expandInput, resourceCommands } from './slash';
-import { nextLevel } from '../models/thinking';
-import { COMMANDS, type CommandHost, runCommand, scopedModels } from './commands';
+import { COMMANDS } from './command-defs';
+import { type CommandHost, runCommand, scopedModels } from './commands';
 import { levelBorder } from './levels';
 import { commonPrefix, fileItems, type Item, listFiles, pathItems, slashItems } from './complete';
 import { clean } from './clean';

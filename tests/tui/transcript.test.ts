@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { RunResult } from '../../src/foreman/shared';
+import type { RunResult } from '../../src/run/types';
 import { argSummary, Transcript } from '../../src/tui/transcript';
 import { stripAnsi } from '../../src/tui/width';
 

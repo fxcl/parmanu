@@ -9,6 +9,13 @@
   "bin": {
     "anu": "src/cli.ts"
   },
+  "exports": {
+    ".": { "types": "./dist/sdk.d.ts", "bun": "./src/sdk.ts", "default": "./dist/sdk.js" },
+    "./sdk": { "types": "./dist/sdk.d.ts", "bun": "./src/sdk.ts", "default": "./dist/sdk.js" },
+    "./sdk-node": { "types": "./dist/sdk.d.ts", "bun": "./src/sdk-node.ts", "default": "./dist/sdk.js" },
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",

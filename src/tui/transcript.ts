@@ -1,6 +1,6 @@
 import type { LedgerRecord } from '../ledger/ledger';
 import { formatProgress } from '../progress';
-import type { ChatEvent } from '../runtime/chat';
+import type { ChatEvent } from '../runtime/chat-api';
 import { Cleaner, clean } from './clean';
 import { renderMarkdown } from './markdown';
 import { bold, fail, highlight, italic, muted, pass } from './style';

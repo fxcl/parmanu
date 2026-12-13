@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { baseProblem, type Checkpoint, fileStates, type Writes } from '../agent/checkpoint';
+import { baseProblem, type Checkpoint, fileStates, type Writes } from '../agent/agent';
 import { changedFiles, git } from '../git/git';
 
 /** A file a restore changes: the lines that go in and out, between what is on disk and what will be there. */

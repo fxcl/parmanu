@@ -4,7 +4,7 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Checkpoint, takeCheckpoint } from '../agent/checkpoint';
+import { type Checkpoint, takeCheckpoint } from '../agent/agent';
 import { git } from '../git/git';
 import { addTurn, lineCount, readTurns, setTurnEnd } from '../sessions/turns';
 

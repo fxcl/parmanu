@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { McpServerState } from '../../src/mcp/manager';
-import { doctor, formatChecks } from '../../src/tui/doctor';
+import { doctor, formatChecks } from '../../src/doctor/doctor';
 import { makeRepo } from '../helpers/repo';
 
 const mcp = (name: string, status: McpServerState['status'], error?: string): McpServerState => ({

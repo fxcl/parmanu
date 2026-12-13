@@ -1,4 +1,4 @@
-import type { Level } from '../models/thinking';
+import type { Level } from '../models';
 import { paint } from './style';
 import type { Token } from './theme';
 

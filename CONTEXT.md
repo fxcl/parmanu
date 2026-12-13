@@ -56,10 +56,54 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   summarize-and-rebase; `recovery.ts` the policies above; `facts.ts` what the harness observes; `session.ts` the
   record format and replay.
 - `src/runtime/` — the chat. `chat.ts` orchestrates; `restore-ops.ts` undoes a message's file changes; `run-store.ts`
-  writes turn marks and checkpoints.
+  writes turn marks and checkpoints. The headless modes (print, RPC, ACP, SDK) depend on the slim
+  `ChatRuntimeApi` interface and the event types in `chat-api.ts`; the TUI calls far more and picks its
+  subsets from the `ChatRuntime` class, and `session/build.ts` is the one place that constructs it. Undoing a message goes through three layers, bottom-up: `agent/checkpoint.ts`
+  (checkpoint bytes: take, restore, damage checks — behind the agent facade) → `sessions/restore.ts` (planning:
+  what undoing or restoring a turn would change, conflicts included) → `runtime/restore-ops.ts` (preview/apply
+  for one message through the runtime host, ledger and UI wording). Start at the top layer for behaviour
+  questions, at the middle layer for "what would change" questions.
+- `src/run/types.ts` — the run types every engine shares (`RunDeps`, `RunResult`, `RunStatus`). They used to live
+  in `foreman/shared.ts`, which made the chat runtime and the agent loop depend on a product mode; neutral ground
+  keeps the dependency direction one-way, and every caller imports them from there directly.
+- `src/modes/` — the cli's subcommand modes that need no session (`utility.ts`: config, ledger, learn, docs, trust,
+  libindex; `models-cmd.ts`: --list-models, models --sync; `sessions-cmd.ts`: export, import, gc) and the shared
+  `CliIO`/`RunFlags` shapes in `types.ts`. `cli.ts` parses arguments and dispatches; the session-bearing modes
+  (chat, print, RPC, ACP, run) still glue through `sessionSetup` there because they share its flag handling.
 - `src/sessions/` — run directories, turn marks, copies (forks), restores across a message boundary.
 - `src/tui/` — the terminal interface; `width.ts`/`clean.ts` are the boundary where outside text is made safe and
-  measured.
+  measured. Slash-command definitions (catalogue, help, /init text) live in `command-defs.ts`; execution is
+  `commands.ts`. `/doctor`'s checks are not UI, so they live in `src/doctor/` and the command only formats them.
+- Directory size is not a policy: one-file directories (`ask/`, `git/`, `ledger/`, `ide/`) stay, because the
+  directory name is the domain noun importers already say; merging them into a support drawer would churn every
+  import path for no seam gained. Judge a directory by whether its name carries meaning, not by its file count.
+- `src/agent/agent.ts` is a hard facade, not a suggestion: production code under `src/` outside `src/agent/`
+  imports none of its internals (`loop.ts`, `state.ts`, `session.ts`, `checkpoint.ts`, the policy `*FromEnv`
+  factories, …) directly. `tests/agent-boundary.test.ts` fails on a new bypass in `src/`; the test tree is
+  exempt, since `tests/agent/` exercises internals white-box on purpose.
+  The session names are three different things:
+  `src/agent/session.ts` is the session-file format (`Session`, aliased `SessionFile` at the facade),
+  `src/session/build.ts` assembles a chat session (`Session`, aliased `BuiltSession`), and `src/sessions/`
+  stores run directories on disk. Likewise `loop.ts` is the state machine and `looper.ts` one policy inside it;
+  the five prompt files are `prompt.ts` (texts), `prompts.ts` (assembly), `fullprompt.ts` (long variant),
+  `resources/prompts.ts` (user prompt resources) and `foreman/prompts.ts` (foreman-only).
+- `AgentDeps` is `CoreDeps & PolicyOpts & ChatHooks` (`src/agent/state.ts`): what a run cannot do without,
+  its small-model policies, and chat-only wiring. Runs and evals leave `ChatHooks` undefined.
+- The model layer has a facade like the agent's: `src/models/index.ts` re-exports only the symbols production
+  code outside the layer actually uses (provider auth fetches and catalog internals stay submodule-private), and production
+  code outside `src/models/` imports from there only (the boundary test in `tests/agent-boundary.test.ts` fails on
+  a submodule bypass; inside the layer, sibling imports stay direct). Transport stays in `src/llm/` behind the
+  provider contract, which also covers the `makeClient` factory path. Project trust
+  (`isTrusted`/`trustProject`) lives in `src/config/trust.ts` and is imported from there — the registry only
+  consumes it, it does not re-export it.
+- Tool and extension ownership: `src/tools/` defines tools; `src/runtime/toolset.ts` assembles the chat's
+  extra tools in offer order; `src/ext/` hosts hooks and extension tools at runtime; `src/packages/` installs
+  and distributes packages; `src/resources/` loads skills, prompts and styles from disk. A new concept
+  belongs in exactly one of them — in particular, do not grow `src/runtime/chat.ts` or `src/cli.ts` as a
+  second home for it.
+- Deferred on purpose: physically grouping the 31 flat files of `src/agent/` into subdirectories (and moving
+  `tests/agent/` with them). The facade above makes the grouping cosmetic rather than load-bearing, so it
+  waits until a change there is already touching most of the imports.
 
 ## Decisions worth keeping in mind
 

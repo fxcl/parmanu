@@ -32,7 +32,8 @@ export const projectCheckNote = (deps: AgentDeps) =>
     ? `\n\nThe project's tests are already registered as your check: \`${deps.projectVerify}\`. The harness runs them after every edit and shows you the result, so you do not need to run them yourself or call set_check.`
     : '';
 
-export interface AgentDeps {
+/** What every run needs, chat or not: the model, the ledger, the clocks and the session file. */
+export interface CoreDeps {
   root: string;
   llm: LLM;
   profile: Profile;
@@ -51,6 +52,10 @@ export interface AgentDeps {
   checkTimeoutMs?: number;
   /** Turns without a change to the diff, after the check passed, before the run is nudged and then ended. */
   doneAfter?: number;
+}
+
+/** Small-model recovery policies and run shaping. Every field may be left undefined to read its ANU_* switch. */
+export interface PolicyOpts {
   /** Thinking tokens: deep on the first turn and after a failure, routine otherwise. */
   think?: { deep: number; routine: number };
   /** Adaptive thinking: deep turns ask the model to think, routine turns ask it not to. Undefined reads ANU_ADAPTIVE_THINK. */
@@ -81,6 +86,10 @@ export interface AgentDeps {
   why?: boolean;
   /** The longer standing guide (prompt.ts LONG_GUIDE) or the full one with long tool descriptions (fullprompt.ts). Undefined reads ANU_PROMPT. */
   promptMode?: PromptMode;
+}
+
+/** Chat-only wiring: undefined in `anu run`, resume and evals, where nobody steers, permits or hooks a call. */
+export interface ChatHooks {
   /** Chat: a plain answer with no file edited this turn is the reply to the user, and ends the turn. */
   chat?: boolean;
   /** Sees every record written to the session file (the chat transcript). Read-only. */
@@ -91,8 +100,6 @@ export interface AgentDeps {
   system?: { replace?: string; append?: string };
   /** Chat: false leaves AGENTS.md and CLAUDE.md out of the system prompt (--no-context-files). */
   contextFiles?: boolean;
-  /** Main agents get the full workflow; subagents get only the scope, safety and verification they need. */
-  role?: 'main' | 'subagent';
   /** The chat's current task list, included as request-only state rather than repeated in history. */
   todos?: () => readonly { content: string; status: string; activeForm?: string }[];
   /** Chat: the messages the user typed while the turn ran; taken after each step, before the next model call. */
@@ -103,9 +110,14 @@ export interface AgentDeps {
   permit?: (name: string, args: Record<string, unknown>, readOnly: boolean) => Promise<string | null>;
   /** Chat: runs before every compaction (PreCompact hooks); manual is /compact, auto is the window filling up. */
   beforeCompact?: (trigger: 'manual' | 'auto', focus?: string) => Promise<void>;
+  /** Main agents get the full workflow; subagents get only the scope, safety and verification they need. */
+  role?: 'main' | 'subagent';
   /** Chat subagents: only these tools are offered and run (finish always; set_check and baseline with bash). Undefined: all. */
   only?: string[];
 }
+
+/** One run's dependencies: the core it cannot run without, its policies, and (in chat) its hooks. */
+export type AgentDeps = CoreDeps & PolicyOpts & ChatHooks;
 
 export interface CheckRun {
   code: number;

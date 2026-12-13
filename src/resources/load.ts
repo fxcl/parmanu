@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type Env, settingsHome } from '../config/settings';
 import { docsTool } from '../docs/embedded';
-import { isTrusted } from '../models/registry';
+import { isTrusted } from '../config/trust';
 import type { PackageResources } from '../packages/resources';
 import { loadPackages } from '../packages/store';
 import type { Tool } from '../tools/types';

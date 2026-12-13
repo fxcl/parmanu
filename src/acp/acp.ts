@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { Session } from '../agent/session';
+import { Session as SessionFile } from '../agent/agent';
 import { HeadlessAsker, type Asker, type ToolAnswer, type ToolRequest } from '../ask/asker';
 import type { McpServerConfig } from '../mcp/config';
 import { MODE_LABEL, MODES, isMode, type Mode } from '../perm/policy';
 import type { PlanAnswer } from '../perm/plan-tool';
 import { buildSession, type SessionSetup } from '../session/build';
-import type { ChatRuntime } from '../runtime/chat';
+import type { ChatRuntimeApi } from '../runtime/chat-api';
 import type { AskAnswer, AskTrigger } from '../signals/types';
 import { newRunId } from '../ledger/ledger';
 import { VERSION } from '../version';
@@ -170,7 +170,7 @@ export function acpMcpServers(raw: unknown): McpServerConfig[] {
 
 interface AcpSession {
   id: string;
-  runtime: ChatRuntime;
+  runtime: ChatRuntimeApi;
   asker: AcpAsker;
   off: () => void;
   closeMcp: () => Promise<void>;
@@ -183,7 +183,7 @@ interface AcpSession {
 }
 
 /**
- * `anu acp`: the Agent Client Protocol (v1) over stdio, one ChatRuntime per ACP session. Streaming text and
+ * `anu acp`: the Agent Client Protocol (v1) over stdio, one chat session per ACP session. Streaming text and
  * tool events become `session/update` notifications; permission questions go to the client as
  * `session/request_permission` through the same Asker the chat screen answers. `session/load` replays the
  * stored conversation without executing anything.
@@ -276,7 +276,7 @@ export async function runAcp(o: AcpOptions): Promise<number> {
     const path = join(runsDir, sess.id, 'session.jsonl');
     if (!resolve(path).startsWith(runsDir + sep)) throw new AcpError(-32602, `invalid session id ${sess.id}`);
     if (!existsSync(path)) throw new AcpError(-32602, `no session ${sess.id}`);
-    for (const m of Session.load(path).messages) {
+    for (const m of SessionFile.load(path).messages) {
       if (m.role === 'user') {
         update(sess, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: m.content } });
       } else if (m.role === 'assistant') {

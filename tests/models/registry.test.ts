@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setKey } from '../../src/models/auth';
-import { isTrusted, keyFor, loadRegistry, resolveModel, trustProject } from '../../src/models/registry';
+import { keyFor, loadRegistry, resolveModel } from '../../src/models/registry';
+import { isTrusted, trustProject } from '../../src/config/trust';
 
 function setup() {
   const home = mkdtempSync(join(tmpdir(), 'parmanu-home-'));

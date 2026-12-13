@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Session } from '../agent/session';
+import { Session as SessionFile } from '../agent/agent';
 import { newRunId } from '../ledger/ledger';
 import type { Message } from '../llm/types';
 import { addTurn, readInfo, readTurns, type RunInfo, sessionFile, type TurnMark, writeInfo } from './turns';
@@ -16,7 +16,7 @@ h1{font-size:1.3rem}h1 mark{background:#f5d90a;color:#1f2328;padding:0 .2em}
 
 /** A self-contained page: every message after the system prompt, escaped; no scripts, no external assets. */
 export function exportHtml(runDir: string): string {
-  const s = Session.load(sessionFile(runDir));
+  const s = SessionFile.load(sessionFile(runDir));
   const info = readInfo(runDir);
   const title = info.name ?? s.meta?.task.split('\n')[0]!.slice(0, 80) ?? 'parmanu session';
   const body = s.messages

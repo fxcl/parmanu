@@ -72,7 +72,13 @@ export function mainPackageJson(base: { description: string }, version: string, 
     files: ['bin/', 'src/', 'dist/', 'docs/', 'README.md', 'LICENSE'],
     // The SDK: bun runs the source; Node gets RpcClient bundled into dist/sdk.js (scripts/release.ts builds it).
     // ./src/* keeps deep imports of the source working.
-    exports: { '.': SDK_EXPORT, './sdk': SDK_EXPORT, './src/*': './src/*', './package.json': './package.json' },
+    exports: {
+      '.': SDK_EXPORT,
+      './sdk': SDK_EXPORT,
+      './sdk-node': { types: './dist/sdk.d.ts', bun: './src/sdk-node.ts', default: './dist/sdk.js' },
+      './src/*': './src/*',
+      './package.json': './package.json',
+    },
     homepage: HOMEPAGE,
     license: 'MIT',
     engines: { node: '>=18' },

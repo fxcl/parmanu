@@ -1,56 +1,38 @@
 #!/usr/bin/env bun
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { OPTIONS } from './cli-options';
-import { type Asker, HeadlessAsker, TtyAsker } from './ask/asker';
+import { HeadlessAsker, TtyAsker } from './ask/asker';
 import { resumeAgent, runAgent } from './agent/agent';
-import { applySettings, globalSettingsPath, projectSettingsPath, setSetting } from './config/settings';
+import { applySettings } from './config/settings';
 import { EVAL_USAGE, evalMain } from './eval/cli';
 import { runForeman } from './foreman/foreman';
 import { runLoose } from './foreman/loose';
-import type { RunDeps, RunResult } from './foreman/shared';
+import type { RunDeps, RunResult } from './run/types';
 import { Ledger, newRunId } from './ledger/ledger';
-import { LIBINDEX_USAGE, libindexMain } from './libindex/command';
+import { LIBINDEX_USAGE } from './libindex/command';
 import { formatProgress } from './progress';
-import { exportHtml, exportJsonl, importJsonl } from './sessions/export';
-import { listSessions, registerRunsDir, resolveSession } from './sessions/index';
-import { humanBytes, runGc } from './sessions/gc';
+import { listSessions, resolveSession } from './sessions/index';
 import { copyRun, readTurns, writeInfo } from './sessions/turns';
 import { OpenAIClient } from './llm/client';
 import { resolveApiKey } from './llm/key';
-import { syncCatalog } from './models/catalog';
-import { choicesFrom, filterChoices } from './models/choices';
-import { listLocal, type LocalModel } from './models/local';
-import { DEFAULT_BASE_URL, loadRegistry, resolveModel, trustProject } from './models/registry';
-import { LEVELS, parseLevel } from './models/thinking';
+import { LEVELS, loadRegistry, parseLevel, resolveModel } from './models';
 import { isMode, MODES } from './perm/policy';
-import { type Profile, profileFor, withEnvTemperature } from './llm/profiles';
-import type { LLM } from './llm/types';
+import { profileFor, withEnvTemperature } from './llm/profiles';
 import { buildAgentDeps, type Env } from './runtime/deps';
 import type { SessionSetup } from './session/build';
 import { forTerminal } from './tui/clean';
-import type { Terminal } from './tui/terminal';
 import { VERSION } from './version';
-import { docText, docTopics } from './docs/embedded';
-import { approve, learn, learnNew, pending, reject } from './learn/candidates';
+import { learnNew } from './learn/candidates';
 import { PACKAGE_COMMANDS, packagesMain } from './packages/cli';
+import { configMain, docsCmd, learnCmd, libindexCmd, showLedger, trustCmd } from './modes/utility';
+import { listModelsCmd, modelsCmd } from './modes/models-cmd';
+import { exportCmd, gcCmd, importCmd } from './modes/sessions-cmd';
+import type { CliIO, RunFlags } from './modes/types';
 
-export interface CliIO {
-  out(s: string): void;
-  err(s: string): void;
-  env: Record<string, string | undefined>;
-  cwd: string;
-  isTTY: boolean;
-  /** Tests inject a fake model here. */
-  makeLLM?(profile: Profile, baseUrl: string, apiKey: string | undefined): LLM;
-  asker?: Asker;
-  /** Tests pass a fake terminal for the chat. */
-  terminal?: Terminal;
-  /** Tests pass the lines --mode rpc reads; otherwise stdin. */
-  lines?: AsyncIterable<string>;
-}
+export type { CliIO, RunFlags } from './modes/types';
 
 const USAGE = `Usage:
   parmanu ["<first message>"] [--model <id>] [--base-url <url>] [--thinking <level>]   the chat (in a terminal)
@@ -97,105 +79,6 @@ API keys: /login in the chat (~/.anu/auth.json), or OPENAI_API_KEY, ANTHROPIC_AP
 
 /** Kept here so existing importers of cli.ts still find it. */
 export { formatProgress };
-
-function showLedger(root: string, id: string | undefined, io: CliIO): number {
-  const dir = join(root, '.anu', 'runs');
-  const ids = existsSync(dir) ? readdirSync(dir).sort() : [];
-  const pick = id ?? ids.at(-1);
-  const path = pick ? join(dir, pick, 'ledger.jsonl') : '';
-  if (!pick || !existsSync(path)) {
-    io.err(id ? `no run named ${id}` : 'no runs yet');
-    return 1;
-  }
-  for (const r of new Ledger(path).all()) {
-    const line = r.t === 'final' ? String(r.summary) : formatProgress(r);
-    if (line) io.out(line);
-  }
-  return 0;
-}
-
-const CONFIG_USAGE = 'Usage: anu config | anu config set [--project] <model|baseUrl|env.NAME> <value>';
-/** Never shown by `anu config`. */
-const HIDDEN = new Set(['ANU_API_KEY']);
-
-function configMain(args: string[], io: CliIO): number {
-  const root = resolve(io.cwd);
-  try {
-    if (args[0] === 'set') {
-      const project = args[1] === '--project';
-      const [key, value] = project ? args.slice(2) : args.slice(1);
-      if (!key || value === undefined || args.length !== (project ? 4 : 3)) {
-        io.err(CONFIG_USAGE);
-        return 1;
-      }
-      const path = project ? projectSettingsPath(root) : globalSettingsPath(io.env);
-      setSetting(path, key, value);
-      io.out(`${key} = ${value}  (${path})`);
-      return 0;
-    }
-    if (args.length === 0) {
-      const a = applySettings(io.env, root);
-      const env = Object.fromEntries(
-        Object.entries(a.env)
-          .filter(([k, val]) => k.startsWith('ANU_') && !HIDDEN.has(k) && val !== undefined)
-          .sort(([x], [y]) => x.localeCompare(y)),
-      );
-      const shown = { files: a.files, model: a.env.ANU_MODEL ?? null, baseUrl: a.env.ANU_BASE_URL ?? 'http://localhost:8080/v1', env };
-      io.out(JSON.stringify(shown, null, 2));
-      return 0;
-    }
-  } catch (e) {
-    io.err(`anu config: ${(e as Error).message}`);
-    return 1;
-  }
-  io.err(CONFIG_USAGE);
-  return 1;
-}
-
-
-export interface RunFlags {
-  loose?: boolean;
-  agent?: boolean;
-  headless?: boolean;
-  json?: boolean;
-  model?: string;
-  'base-url'?: string;
-  'wall-min'?: string;
-  'no-global'?: boolean;
-  'task-file'?: string;
-  continue?: boolean;
-  resume?: boolean;
-  session?: string;
-  fork?: string;
-  'no-session'?: boolean;
-  name?: string;
-  'session-dir'?: string;
-  sync?: boolean;
-  days?: string;
-  'dry-run'?: boolean;
-  yes?: boolean;
-  html?: boolean;
-  jsonl?: boolean;
-  output?: string;
-  thinking?: string;
-  'list-models'?: boolean;
-  'no-context-files'?: boolean;
-  extension?: string[];
-  'no-extensions'?: boolean;
-  'no-hooks'?: boolean;
-  'mcp-config'?: string[];
-  'strict-mcp-config'?: boolean;
-  'output-format'?: string;
-  'include-partial-messages'?: boolean;
-  allowedTools?: string[];
-  'allowed-tools'?: string[];
-  disallowedTools?: string[];
-  'disallowed-tools'?: string[];
-  mode?: string;
-  'permission-mode'?: string;
-  'system-prompt'?: string;
-  'append-system-prompt'?: string;
-}
 
 export interface TaskOpts {
   root: string;
@@ -274,208 +157,6 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
     return 1;
   }
   return runTask({ root, cmd, rest, v, env: io.env, explicit: false }, io);
-}
-
-/** `anu learn`: mines the ledgers into skill candidates; `show`, `approve` and `reject` act on one. */
-function learnCmd(args: string[], io: CliIO): number {
-  const root = resolve(io.cwd);
-  const [sub, name] = args;
-  try {
-    if (sub === 'show' || sub === 'approve' || sub === 'reject') {
-      if (!name) throw new Error(`Usage: anu learn ${sub} <name>`);
-      if (sub === 'approve') io.out(`Approved ${name}: ${approve(root, name)}. New sessions load it.`);
-      else if (sub === 'reject') {
-        reject(root, name);
-        io.out(`Rejected ${name}; its lessons are not proposed again.`);
-      } else {
-        const p = pending(root).find((c) => c.name === name);
-        if (!p) throw new Error(`No learned skill "${name}". Run anu learn first.`);
-        io.out(readFileSync(p.path, 'utf8').trimEnd());
-      }
-      return 0;
-    }
-    if (sub) throw new Error('Usage: anu learn [show|approve|reject <name>]');
-    const cands = learn(root);
-    if (!cands.length) {
-      io.out('Nothing new to learn: a lesson needs to show up in two sessions.');
-      return 0;
-    }
-    io.out(
-      [
-        `${cands.length} learned skill${cands.length === 1 ? '' : 's'} to review in ${join('.anu', 'learned')}:`,
-        ...cands.map((c) => `  ${c.name}  ${c.description} (${c.fresh} new, ${c.lessons.length} in all)`),
-        'Read one with anu learn show <name>; then anu learn approve <name> or anu learn reject <name>.',
-      ].join('\n'),
-    );
-    return 0;
-  } catch (e) {
-    io.err(`parmanu: ${(e as Error).message}`);
-    return 1;
-  }
-}
-
-/** `anu docs [topic]`: the docs bundled into the binary. */
-function docsCmd(args: string[], io: CliIO): number {
-  const topic = args.join(' ').trim();
-  if (!topic) {
-    io.out(`Topics: ${docTopics().join(', ')}\nRead one: parmanu docs <topic>`);
-    return 0;
-  }
-  const text = docText(topic);
-  if (text === null) {
-    io.err(`parmanu: unknown docs topic "${topic}". Topics: ${docTopics().join(', ')}`);
-    return 1;
-  }
-  io.out(text.trimEnd());
-  return 0;
-}
-
-/** `anu trust`: this repo's .anu/models.json is read from now on. */
-function trustCmd(io: CliIO): number {
-  const root = resolve(io.cwd);
-  trustProject(io.env, root);
-  io.out(`Trusted ${root}: parmanu now reads its .anu/models.json.`);
-  return 0;
-}
-
-/** `anu --list-models [query]`: one line per model, as the chat's picker shows them. */
-async function listModelsCmd(root: string, query: string, v: RunFlags, io: CliIO): Promise<number> {
-  let env: Env;
-  try {
-    env = applySettings(io.env, root).env;
-  } catch (e) {
-    io.err(`parmanu: ${(e as Error).message}`);
-    return 1;
-  }
-  const reg = loadRegistry(env, root);
-  for (const w of reg.warnings) io.err(`parmanu: ${w}`);
-  let local: LocalModel[] = [];
-  try {
-    local = await listLocal(v['base-url'] ?? env.ANU_BASE_URL ?? DEFAULT_BASE_URL, resolveApiKey(env));
-  } catch (e) {
-    io.err(`parmanu: local models: ${(e as Error).message}`);
-  }
-  for (const c of filterChoices(choicesFrom(reg, local), query)) io.out(c.label);
-  return 0;
-}
-
-/** `anu libindex build|status|clear` with the settings applied (ANU_LIBINDEX, ANU_LIBINDEX_DIR). */
-async function libindexCmd(args: string[], io: CliIO): Promise<number> {
-  const root = resolve(io.cwd);
-  let env: Env;
-  try {
-    env = applySettings(io.env, root).env;
-  } catch (e) {
-    io.err(`parmanu: ${(e as Error).message}`);
-    return 1;
-  }
-  return libindexMain(args, { out: io.out, err: io.err, env, root });
-}
-
-/** `anu export <id|dir> [--html|--jsonl] [-o <file>]`: a session as a web page or a JSONL export. */
-function exportCmd(args: string[], io: CliIO): number {
-  let p;
-  try {
-    p = parseArgs({ args, allowPositionals: true, options: { html: { type: 'boolean' }, jsonl: { type: 'boolean' }, output: { type: 'string', short: 'o' } } });
-  } catch (e) {
-    io.err(`${(e as Error).message}\nUsage: anu export <id|dir> [--html|--jsonl] [-o <file>]`);
-    return 1;
-  }
-  const ref = p.positionals[0];
-  if (!ref) {
-    io.err('Usage: anu export <id|dir> [--html|--jsonl] [-o <file>]');
-    return 1;
-  }
-  const root = resolve(io.cwd);
-  registerRunsDir(io.env, join(root, '.anu', 'runs'));
-  let s;
-  try {
-    s = resolveSession(io.env, ref.includes('/') || ref.includes('\\') ? resolve(root, ref) : ref);
-  } catch (e) {
-    io.err(`parmanu: ${(e as Error).message}`);
-    return 1;
-  }
-  const fmt = p.values.jsonl ? 'jsonl' : 'html';
-  const dir = join(s.runsDir, s.id);
-  const out = resolve(root, p.values.output ?? `parmanu-${s.id}.${fmt}`);
-  writeFileSync(out, fmt === 'html' ? exportHtml(dir) : exportJsonl(dir));
-  io.out(out);
-  return 0;
-}
-
-/** `anu import <file>`: an export into this repo's runs dir; prints the new run id. */
-function importCmd(args: string[], io: CliIO): number {
-  const file = args[0];
-  if (!file) {
-    io.err('Usage: anu import <file.jsonl>');
-    return 1;
-  }
-  const root = resolve(io.cwd);
-  const runs = join(root, '.anu', 'runs');
-  try {
-    const id = importJsonl(resolve(root, file), runs);
-    registerRunsDir(io.env, runs);
-    io.out(id);
-    return 0;
-  } catch (e) {
-    io.err(`parmanu: ${(e as Error).message}`);
-    return 1;
-  }
-}
-
-/** `anu gc [--days <n>] [--dry-run|--yes]`: recycle sessions untouched for at least n days; a preview unless --yes. */
-function gcCmd(args: string[], io: CliIO): number {
-  let p;
-  try {
-    p = parseArgs({ args, allowPositionals: true, options: { days: { type: 'string' }, 'dry-run': { type: 'boolean' }, yes: { type: 'boolean' } } });
-  } catch (e) {
-    io.err(`${(e as Error).message}\nUsage: anu gc [--days <n>] [--dry-run|--yes]`);
-    return 1;
-  }
-  const days = p.values.days === undefined ? 30 : Number(p.values.days);
-  if (!Number.isInteger(days) || days < 0 || p.positionals.length) {
-    io.err('Usage: anu gc [--days <n>] [--dry-run|--yes]');
-    return 1;
-  }
-  const root = resolve(io.cwd);
-  registerRunsDir(io.env, join(root, '.anu', 'runs'));
-  try {
-    const dryRun = !(p.values.yes && !p.values['dry-run']);
-    const r = runGc(io.env, { days, dryRun });
-    const bytes = r.candidates.reduce((n, c) => n + c.bytes, 0);
-    for (const c of r.candidates) io.out(`${c.id}  untouched since ${new Date(c.updated).toISOString().slice(0, 10)}  ${humanBytes(c.bytes)}  ${c.dir}`);
-    if (!r.candidates.length) io.out(`No sessions untouched for at least ${days} days.`);
-    else if (dryRun) io.out(`${r.candidates.length} session(s), ${humanBytes(bytes)}. Dry run; rerun with --yes to move them to the recycle bin.`);
-    else io.out(`Recycled ${r.removed.length} session(s), ${humanBytes(bytes)}.`);
-    for (const f of r.failed) io.err(`parmanu: could not recycle ${f.id}: ${f.error}`);
-    return r.failed.length ? 1 : 0;
-  } catch (e) {
-    io.err(`parmanu: ${(e as Error).message}`);
-    return 1;
-  }
-}
-
-/** `anu models --sync`: refresh the offline model catalog from models.dev; never runs on its own. */
-async function modelsCmd(args: string[], io: CliIO): Promise<number> {
-  let p;
-  try {
-    p = parseArgs({ args, allowPositionals: true, options: { sync: { type: 'boolean' } } });
-  } catch (e) {
-    io.err(`${(e as Error).message}\nUsage: anu models --sync`);
-    return 1;
-  }
-  if (!p.values.sync || p.positionals.length) {
-    io.err('Usage: anu models --sync   (refresh the offline model catalog; listing models is --list-models)');
-    return 1;
-  }
-  try {
-    const r = await syncCatalog(io.env);
-    io.out(`Model catalog synced: ${r.models} models -> ${r.path}`);
-    return 0;
-  } catch (e) {
-    io.err(`parmanu: ${(e as Error).message}; keeping the current catalog`);
-    return 1;
-  }
 }
 
 /** Splits rule lists the way Claude Code takes them: `--allowedTools "Bash(git *),Read" Edit`. */

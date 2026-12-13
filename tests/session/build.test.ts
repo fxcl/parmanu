@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { HeadlessAsker } from '../../src/ask/asker';
 import { DEFAULT_ENV } from '../../src/config/settings';
 import { buildSession } from '../../src/session/build';
-import { trustProject } from '../../src/models/registry';
+import { trustProject } from '../../src/config/trust';
 import { FakeLLM, say } from '../helpers/fake-llm';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 

@@ -1,5 +1,5 @@
 import { HeadlessAsker } from '../ask/asker';
-import type { ChatEvent } from '../runtime/chat';
+import type { ChatEvent } from '../runtime/chat-api';
 import { buildSession, type SessionSetup } from '../session/build';
 import { VERSION } from '../version';
 

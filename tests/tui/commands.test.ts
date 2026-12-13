@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LedgerRecord } from '../../src/ledger/ledger';
-import { COMMANDS, type CommandHost, HELP, INIT_PROMPT, resumableRuns, runCommand } from '../../src/tui/commands';
+import { COMMANDS, HELP, INIT_PROMPT } from '../../src/tui/command-defs';
+import { type CommandHost, resumableRuns, runCommand } from '../../src/tui/commands';
 import type { DialogResult, DialogSpec } from '../../src/tui/dialog';
 import { type Mode, Permissions } from '../../src/perm/policy';
 import { parseRule } from '../../src/perm/rules';

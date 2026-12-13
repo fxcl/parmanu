@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { RunResult } from '../src/foreman/shared';
+import type { RunResult } from '../src/run/types';
 import type { RpcRunResult } from '../src/sdk-rpc';
 import { buildNodeSdk } from '../scripts/release';
 

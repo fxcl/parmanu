@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { settingsHome } from '../config/settings';
+import { isTrusted } from '../config/trust';
 import { resolveApiKey } from '../llm/key';
 import { readAuth, resolveKeyValue } from './auth';
 import { applyCatalog, catalogEntry, loadCatalog, type Catalog } from './catalog';
@@ -48,26 +49,6 @@ export interface Registry {
 const APIS: Api[] = ['openai-completions', 'anthropic-messages'];
 const AUTHS: Auth[] = ['aws-sigv4', 'azure-ad'];
 export const DEFAULT_BASE_URL = 'http://localhost:8080/v1';
-
-const trustPath = (env: Env) => join(settingsHome(env), 'trusted.json');
-
-function trusted(env: Env): string[] {
-  try {
-    const j = JSON.parse(readFileSync(trustPath(env), 'utf8')) as { projects?: unknown };
-    return Array.isArray(j.projects) ? j.projects.map(String) : [];
-  } catch {
-    return [];
-  }
-}
-
-export const isTrusted = (env: Env, root: string) => trusted(env).includes(resolve(root));
-
-export function trustProject(env: Env, root: string): void {
-  const list = trusted(env);
-  if (list.includes(resolve(root))) return;
-  mkdirSync(settingsHome(env), { recursive: true });
-  writeFileSync(trustPath(env), `${JSON.stringify({ projects: [...list, resolve(root)] }, null, 2)}\n`);
-}
 
 function mergeModels(a: ModelDef[], b: ModelDef[]): ModelDef[] {
   const out = a.map((m) => ({ ...m }));

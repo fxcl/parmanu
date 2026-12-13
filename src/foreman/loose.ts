@@ -8,7 +8,8 @@ import { ALL_TOOLS } from '../tools/index';
 import { condenseFailures } from '../verify/runners';
 import { runVerify } from '../verify/verify';
 import { DONE } from './phases';
-import { brief, budgetFor, choose, finalVerify, finish, guarded, logGates, requireSummary, type RunDeps, type RunResult, type RunState, setupRun, STOP, taskCard } from './shared';
+import { brief, budgetFor, choose, finalVerify, finish, guarded, logGates, requireSummary, type RunState, setupRun, STOP, taskCard } from './shared';
+import type { RunDeps, RunResult } from '../run/types';
 
 export async function runLoose(deps: RunDeps, task: string): Promise<RunResult> {
   const s = await setupRun(deps, task);

@@ -3,6 +3,7 @@ import { AnthropicClient } from '../../src/llm/anthropic';
 import { ContextOverflowError, InfraError, OpenAIClient } from '../../src/llm/client';
 import { profileFor } from '../../src/llm/profiles';
 import type { LLM } from '../../src/llm/types';
+import { makeClient, profileForModel } from '../../src/models';
 
 type Scripted = { status: number; body: unknown };
 /** One queue of scripted failures for both wire formats; the body 'OK' becomes each provider's success shape. */
@@ -28,6 +29,25 @@ afterAll(() => server.stop(true));
 const clients = (): Array<[string, LLM]> => [
   ['openai', new OpenAIClient({ baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: 'sk-test', profile: profileFor('fake-model'), backoffMs: 1 })],
   ['anthropic', new AnthropicClient({ baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: 'sk-test', model: 'claude-test', maxOutput: 4096, backoffMs: 1 })],
+  // The factory path the chat actually uses: makeClient must hand back clients under the same contract.
+  [
+    'openai via makeClient',
+    makeClient(
+      { baseUrl: `http://127.0.0.1:${server.port}/v1`, api: 'openai-completions', models: [] },
+      { id: 'fake-model' },
+      'sk-test',
+      profileForModel({ id: 'fake-model' }),
+    ),
+  ],
+  [
+    'anthropic via makeClient',
+    makeClient(
+      { baseUrl: `http://127.0.0.1:${server.port}/v1`, api: 'anthropic-messages', models: [] },
+      { id: 'claude-test' },
+      'sk-test',
+      profileForModel({ id: 'claude-test' }),
+    ),
+  ],
 ];
 
 describe('provider contract', () => {
@@ -104,7 +124,9 @@ describe('provider contract', () => {
   });
 
   test('429 is retried once and a success after it resolves with the reply', async () => {
-    for (const [name, c] of clients()) {
+    // The makeClient clients carry the production backoff, which would outwait the test timeout;
+    // their contract is covered by the non-retrying cases above.
+    for (const [name, c] of clients().filter(([name]) => !name.includes('makeClient'))) {
       queue.length = 0;
       hits.length = 0;
       queue.push({ status: 429, body: { error: {} } });

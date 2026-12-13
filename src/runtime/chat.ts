@@ -1,32 +1,40 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { type AgentDeps, compactNow, contextParts, continueAgent, runAgent } from '../agent/agent';
-import { estimate, Session, type SessionRecord } from '../agent/session';
-import { newState, restoreState, type Persisted } from '../agent/state';
-import { turnFacts } from '../agent/facts';
-import { estimateInputTokens, estimateTotalTokens } from '../agent/request';
+import {
+  type AgentDeps,
+  compactNow,
+  contextParts,
+  continueAgent,
+  estimate,
+  estimateInputTokens,
+  estimateTotalTokens,
+  newState,
+  type Persisted,
+  restoreState,
+  runAgent,
+  Session,
+  type SessionRecord,
+  turnFacts,
+} from '../agent/agent';
 import { estTokens } from '../capsule/trim';
 import { loadRules } from '../context/files';
 import type { Asker } from '../ask/asker';
-import type { RunResult } from '../foreman/shared';
-import { Ledger, type LedgerRecord, newRunId } from '../ledger/ledger';
+import type { RunResult } from '../run/types';
+import { Ledger, newRunId } from '../ledger/ledger';
 import { AbortableLLM } from '../llm/abortable';
 import { AnthropicClient } from '../llm/anthropic';
 import { OpenAIClient } from '../llm/client';
 import { type Profile, withEnvTemperature } from '../llm/profiles';
-import { listLocal, unloadLocal } from '../models/local';
-import { makeClient, profileForModel } from '../models/make';
-import { keyFor, loadRegistry, type ModelDef, type Registry, resolveModel } from '../models/registry';
-import { type Level, LevelLLM, thinkingFor } from '../models/thinking';
-import type { ImagePart, LLM, ToolCall } from '../llm/types';
+import { keyFor, LevelLLM, listLocal, loadRegistry, makeClient, profileForModel, resolveModel, thinkingFor, unloadLocal, type Level, type ModelDef, type Registry } from '../models';
+import type { ImagePart, LLM } from '../llm/types';
 import { copyRun, readInfo, readTurns, type RunInfo, type TurnMark, writeInfo } from '../sessions/turns';
 import { closeTurn, markTurn, type OpenTurn } from './run-store';
 import type { RestoreResult } from '../sessions/restore';
 import { restoreFiles, restorePreview, type RestoreHost, type RestorePreview } from './restore-ops';
 import { killAll } from '../tools/procs';
 import { buildAgentDeps, type Env } from './deps';
-import { type Resources, systemFor, toolsFor } from '../resources/load';
+import { type Resources, systemFor } from '../resources/load';
 import { discoverStyles, findStyle, type OutputStyle, styleSection } from '../resources/styles';
 import type { ExtHost } from '../ext/host';
 import type { Hooks } from '../ext/hooks';
@@ -37,29 +45,19 @@ import { describeCall, type Mode, type Permissions, suggestRule } from '../perm/
 import { type AgentDef, BUILTIN_AGENTS } from '../agents/defs';
 import { type TaskRequest, type Todo, taskTool, todoTool } from '../agents/tools';
 import type { McpManager } from '../mcp/manager';
-import { BackgroundShells, backgroundTools, type Job, type Spawn } from '../tools/background';
+import { BackgroundShells, type Job, type Spawn } from '../tools/background';
+import type { AgentRun, ChatEvent, ChatRuntimeApi, ChatState, ContextUsage } from './chat-api';
+
+export type { AgentRun, ChatEvent, ChatRuntimeApi, ChatState, ContextUsage } from './chat-api';
+import { assembleExtraTools } from './toolset';
 import { LspManager } from '../lsp/manager';
 import { parseServers } from '../lsp/servers';
-import { lspEditHook, lspTool } from '../tools/lsp';
+import { lspEditHook } from '../tools/lsp';
 import { BrowserError, findBrowser } from '../browser/launch';
 import { BrowserPage } from '../browser/page';
-import { BrowserHolder, browserTool } from '../tools/browser';
+import { BrowserHolder } from '../tools/browser';
 import { settingsHome } from '../config/settings';
-import { notebookEditTool, notebookReadTool } from '../tools/notebook';
-import { webSearchTool } from '../tools/search';
-import { type Fetch, webFetchTool } from '../tools/web';
-
-/** A subagent the task tool started, as the TUI and /agents show it. */
-export interface AgentRun {
-  id: string;
-  agent: string;
-  description: string;
-  background: boolean;
-  state: 'running' | 'done' | 'failed' | 'stopped';
-  started: number;
-  /** How long it ran, once it ended. */
-  ms?: number;
-}
+import type { Fetch } from '../tools/web';
 
 export type { RestorePreview } from './restore-ops';
 
@@ -81,21 +79,6 @@ const SUBAGENT_NOTE =
 /** Goes below each message while plan mode is on. */
 const PLAN_REMINDER =
   'Plan mode is on: research with read-only tools only. Do not edit files or run commands that change anything. When you know what to do, call exit_plan_mode with your plan.';
-
-export type ChatEvent =
-  | { t: 'user'; text: string }
-  | { t: 'delta'; content?: string; reasoning?: string; tool?: string; toolArgs?: string }
-  | { t: 'assistant'; text: string; toolCalls: ToolCall[] }
-  | { t: 'ledger'; r: LedgerRecord }
-  | { t: 'busy'; busy: boolean }
-  | { t: 'done'; res: RunResult }
-  | { t: 'todos'; todos: Todo[] }
-  | { t: 'agent'; run: AgentRun }
-  | { t: 'error'; message: string }
-  | { t: 'note'; text: string; tone?: 'dim' | 'red' | 'yellow' }
-  | { t: 'session'; runId: string; model: string }
-  | { t: 'mode'; mode: Mode }
-  | { t: 'queue'; steer: string[]; followUp: string[] };
 
 export interface ChatOptions {
   root: string;
@@ -137,27 +120,6 @@ export interface ChatOptions {
   mcp?: McpManager;
 }
 
-export interface ChatState {
-  runId: string;
-  model: string;
-  busy: boolean;
-  /** Messages answered in this session since it was opened here. */
-  turns: number;
-}
-
-/** /context: estimated tokens of what the next request sends, using the agent's request budget. */
-export interface ContextUsage {
-  window?: number;
-  system: number;
-  tools: number;
-  toolCount: number;
-  messages: number;
-  messageCount: number;
-  /** Request-only state, rebuilt every turn and not stored in the conversation. */
-  harness: number;
-  files: Array<{ path: string; tokens: number }>;
-}
-
 /** The chat's system field with the output style appended. */
 function withStyle(system: { replace?: string; append?: string }, style: OutputStyle): { replace?: string; append?: string } {
   return { ...system, append: [system.append, styleSection(style)].filter(Boolean).join('\n\n') };
@@ -173,7 +135,7 @@ interface Built {
  * One chat session: each prompt is a turn of the agent on the same session file (runAgent first, continueAgent
  * after). The TUI renders the events and calls prompt/abort; it never touches the agent directly.
  */
-export class ChatRuntime {
+export class ChatRuntime implements ChatRuntimeApi {
   private listeners: Array<(e: ChatEvent) => void> = [];
   private runId: string;
   private built: Built | null = null;
@@ -632,21 +594,18 @@ export class ChatRuntime {
     // The first message waits for the MCP servers to connect, so their tools are there.
     if (o.mcp) await o.mcp.ready();
     const mcpTools = o.mcp?.tools() ?? [];
-    // Web tools ask before they run (perm ASK_FIRST); ANU_WEB=0 leaves them out.
-    const webTools = o.env.ANU_WEB === '0' ? [] : [webFetchTool({ fetch: o.fetch }), webSearchTool({ env: o.env, fetch: o.fetch })];
-    const extraTools = [
-      ...(o.resources ? toolsFor(o.resources) : []),
-      ...(o.ext?.tools ?? []),
-      ...mcpTools,
-      ...webTools,
-      notebookReadTool,
-      notebookEditTool,
-      ...(this.lsp ? [lspTool(this.lsp)] : []),
-      ...(this.browser ? [browserTool(this.browser)] : []),
-      ...backgroundTools(this.shells),
-      ...planTool,
-      ...agentTools,
-    ];
+    const extraTools = assembleExtraTools({
+      env: o.env,
+      fetch: o.fetch,
+      resources: o.resources,
+      extTools: o.ext?.tools ?? [],
+      mcpTools,
+      lsp: this.lsp,
+      browser: this.browser,
+      shells: this.shells,
+      planTool,
+      agentTools,
+    });
     const lspHook = this.lsp && o.env.ANU_LSP_DIAGNOSTICS === '1' ? lspEditHook(this.lsp, o.root) : undefined;
     const toolHooks = chainHooks([o.ext?.toolHooks(), o.hooks?.toolHooks(), lspHook]);
     const chatDeps: AgentDeps = {

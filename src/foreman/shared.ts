@@ -8,9 +8,6 @@ import { claimMatch, exitOk, type GateResult, noTamper, parseClaims, regression,
 import { whitespaceIntact } from '../gates/whitespace';
 import { changedFiles, isRepo, snapshotBaseline } from '../git/git';
 import { InfraError } from '../llm/client';
-import type { Ledger } from '../ledger/ledger';
-import type { Profile } from '../llm/profiles';
-import type { LLM } from '../llm/types';
 import { trigger } from '../signals/signals';
 import type { AskAnswer, AskTrigger } from '../signals/types';
 import { ALL_TOOLS } from '../tools/index';
@@ -20,34 +17,7 @@ import { resolveVerifyCmd, runVerify, type VerifyCmd, type VerifyRun } from '../
 import { DONE, type TodoItem } from './phases';
 import { type Phase, PHASE_RULES } from './prompts';
 
-export interface RunDeps {
-  root: string;
-  llm: LLM;
-  profile: Profile;
-  asker: Asker;
-  ledger: Ledger;
-  wallMs: number;
-  includeGlobal: boolean;
-  home?: string;
-  shellTimeoutMs?: number;
-  verifyTimeoutMs?: number;
-  /** Set false to skip the two temperature-0.7 goal samples (saves two calls). */
-  ambiguityCheck?: boolean;
-  /** When the understanding names a single source file, skip the plan capsule and do the work in one step. Default on. */
-  fastPath?: boolean;
-}
-
-export type RunStatus = 'done' | 'failed' | 'stopped' | 'infra_error';
-
-export interface RunResult {
-  status: RunStatus;
-  verified: boolean;
-  changed: string[];
-  falseClaims: number;
-  asks: number;
-  assumptions: number;
-  summary: string;
-}
+import type { RunDeps, RunResult, RunStatus } from '../run/types';
 
 export interface RunState {
   deps: RunDeps;

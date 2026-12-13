@@ -1,13 +1,18 @@
 import { join } from 'node:path';
-import { type AgentDeps, adaptiveThinkFromEnv, promptModeFromEnv, thinkFromEnv } from '../agent/agent';
-import { callSiteFromEnv } from '../agent/callsite';
-import { designFromEnv } from '../agent/design';
-import { hangFromEnv } from '../agent/hang';
-import { loopFromEnv } from '../agent/looper';
-import { restartFromEnv } from '../agent/restart';
-import { whyFromEnv } from '../agent/why';
-import { detectWindow } from '../agent/window';
-import type { RunDeps } from '../foreman/shared';
+import {
+  type AgentDeps,
+  adaptiveThinkFromEnv,
+  callSiteFromEnv,
+  designFromEnv,
+  detectWindow,
+  hangFromEnv,
+  loopFromEnv,
+  promptModeFromEnv,
+  restartFromEnv,
+  thinkFromEnv,
+  whyFromEnv,
+} from '../agent/agent';
+import type { RunDeps } from '../run/types';
 import { LibIndex } from '../libindex/index';
 import { resolveVerifyCmd } from '../verify/verify';
 

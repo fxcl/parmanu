@@ -4,7 +4,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkpointProblem, type Checkpoint, damagedCheckpoint, fileStates, filesProblem, restoreCheckpoint, writeFiles } from '../agent/checkpoint';
+import { checkpointProblem, type Checkpoint, damagedCheckpoint, fileStates, filesProblem, restoreCheckpoint, writeFiles } from '../agent/agent';
 import { planExact, planUndo, pathsOf, type RestoreResult, wholeChanges } from '../sessions/restore';
 import { readTurns } from '../sessions/turns';
 
