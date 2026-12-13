@@ -12,7 +12,8 @@ import type { Profile } from './llm/profiles';
 import type { LLM } from './llm/types';
 import { DEFAULT_BASE_URL } from './models';
 import type { Mode } from './perm/policy';
-import type { ChatEvent, ChatRuntimeApi } from './runtime/chat-api';
+import type { ChatEvent } from './runtime/chat-api';
+import type { ChatRuntime } from './runtime/chat';
 import { buildSession } from './session/build';
 
 export type { Asker, ToolAnswer, ToolRequest } from './ask/asker';
@@ -49,8 +50,8 @@ export interface SessionOptions {
 /** A chat session running in this process. */
 export class ParmanuSession {
   constructor(
-    /** The runtime underneath, for what this class does not wrap. */
-    readonly runtime: ChatRuntimeApi,
+    /** The runtime underneath, for what this class does not wrap. The class, not ChatRuntimeApi: this is a published type, and callers may use more of the runtime than the wrapper covers. */
+    readonly runtime: ChatRuntime,
     private closeMcp: () => Promise<void>,
   ) {}
 

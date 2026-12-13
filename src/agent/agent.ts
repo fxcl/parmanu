@@ -7,7 +7,7 @@
  */
 export type { AgentDeps, ChatHooks, CheckRun, CoreDeps, Persisted, PolicyOpts, State } from './state';
 export { newState, restoreState } from './state';
-export { Session, Session as SessionFile, estimate, type SessionRecord } from './session';
+export { Session, estimate, type SessionRecord } from './session';
 export { turnFacts } from './facts';
 export { estimateInputTokens, estimateTotalTokens } from './request';
 export { promptModeFromEnv } from './schemas';

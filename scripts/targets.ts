@@ -61,6 +61,7 @@ export function platformPackageJson(t: Target, version: string): Record<string, 
 }
 
 const SDK_EXPORT = { types: './dist/sdk.d.ts', bun: './src/sdk.ts', default: './dist/sdk.js' };
+const SDK_NODE_EXPORT = { types: './dist/sdk.d.ts', bun: './src/sdk-node.ts', default: './dist/sdk.js' };
 
 export function mainPackageJson(base: { description: string }, version: string, targets: Target[] = TARGETS): Record<string, unknown> {
   return {
@@ -75,7 +76,7 @@ export function mainPackageJson(base: { description: string }, version: string, 
     exports: {
       '.': SDK_EXPORT,
       './sdk': SDK_EXPORT,
-      './sdk-node': { types: './dist/sdk.d.ts', bun: './src/sdk-node.ts', default: './dist/sdk.js' },
+      './sdk-node': SDK_NODE_EXPORT,
       './src/*': './src/*',
       './package.json': './package.json',
     },

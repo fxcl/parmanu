@@ -100,7 +100,6 @@ describe('agent facade boundary', () => {
       'continueAgent',
       'compactNow',
       'Session',
-      'SessionFile',
       'estimate',
       'newState',
       'restoreState',

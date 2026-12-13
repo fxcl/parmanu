@@ -2,8 +2,13 @@ import { describe, expect, test } from 'bun:test';
 import { ParmanuSession } from '../../src/sdk';
 import type { ChatEvent, ChatRuntimeApi } from '../../src/runtime/chat-api';
 import type { RunResult } from '../../src/run/types';
+import type { ChatRuntime } from '../../src/runtime/chat';
 
-/** A fake mode-facing runtime: enough of ChatRuntimeApi for the SDK wrapper, nothing of the class. */
+/**
+ * A fake mode-facing runtime: enough of ChatRuntimeApi for the SDK wrapper, nothing of the class.
+ * The wrapper only calls the interface; its `runtime` field is typed as the class because that is the
+ * published type, so the construction sites cast.
+ */
 function fakeRuntime(result: RunResult) {
   const calls: string[] = [];
   const listeners = new Set<(e: ChatEvent) => void>();
@@ -44,7 +49,7 @@ describe('ChatRuntimeApi seam', () => {
   test('the SDK session drives a fake runtime through the interface alone', async () => {
     const { api, calls } = fakeRuntime(done);
     let mcpClosed = false;
-    const s = new ParmanuSession(api, async () => {
+    const s = new ParmanuSession(api as ChatRuntime, async () => {
       mcpClosed = true;
     });
     const seen: Array<Record<string, unknown>> = [];
@@ -66,7 +71,7 @@ describe('ChatRuntimeApi seam', () => {
   test('a null result (failed turn) passes through unchanged', async () => {
     const { api } = fakeRuntime(done);
     api.prompt = async () => null;
-    const s = new ParmanuSession(api, async () => {});
+    const s = new ParmanuSession(api as ChatRuntime, async () => {});
     expect(await s.prompt('hi')).toBeNull();
   });
 });

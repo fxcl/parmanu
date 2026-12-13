@@ -60,9 +60,10 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   summarize-and-rebase; `recovery.ts` the policies above; `facts.ts` what the harness observes; `session.ts` the
   record format and replay.
 - `src/runtime/` — the chat. `chat.ts` orchestrates; `restore-ops.ts` undoes a message's file changes; `run-store.ts`
-  writes turn marks and checkpoints. The headless modes (print, RPC, ACP, SDK) depend on the slim
-  `ChatRuntimeApi` interface and the event types in `chat-api.ts`; the TUI calls far more and picks its
-  subsets from the `ChatRuntime` class, and `session/build.ts` is the one place that constructs it. Undoing a message goes through three layers, bottom-up: `agent/checkpoint.ts`
+  writes turn marks and checkpoints. ACP depends on the slim `ChatRuntimeApi` interface and the event
+  types in `chat-api.ts`; the TUI and the SDK's `ParmanuSession.runtime` use the `ChatRuntime` class,
+  since the SDK's is a published type and callers may use more of the runtime than the wrapper covers.
+  `session/build.ts` is the one place that constructs it. Undoing a message goes through three layers, bottom-up: `agent/checkpoint.ts`
   (checkpoint bytes: take, restore, damage checks — behind the agent facade) → `sessions/restore.ts` (planning:
   what undoing or restoring a turn would change, conflicts included) → `runtime/restore-ops.ts` (preview/apply
   for one message through the runtime host, ledger and UI wording). Start at the top layer for behaviour
@@ -86,8 +87,8 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   factories, …) directly. `tests/agent-boundary.test.ts` fails on a new bypass in `src/`; the test tree is
   exempt, since `tests/agent/` exercises internals white-box on purpose.
   The session names are three different things:
-  `src/agent/session.ts` is the session-file format (`Session`, aliased `SessionFile` at the facade),
-  `src/session/build.ts` assembles a chat session (`Session`, aliased `BuiltSession`), and `src/sessions/`
+  `src/agent/session.ts` is the session-file format (`Session`; importers outside the package alias it, as in `SessionFile`),
+  `src/session/build.ts` assembles a chat session (`BuiltSession`), and `src/sessions/`
   stores run directories on disk. Likewise `loop.ts` is the state machine and `looper.ts` one policy inside it;
   the five prompt files are `prompt.ts` (texts), `prompts.ts` (assembly), `fullprompt.ts` (long variant),
   `resources/prompts.ts` (user prompt resources) and `foreman/prompts.ts` (foreman-only).

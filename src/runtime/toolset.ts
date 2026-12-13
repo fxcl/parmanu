@@ -24,10 +24,9 @@ export interface ExtraToolInputs {
 }
 
 /**
- * The chat's tool assembly, extracted from ChatRuntime so the runtime only
- * orchestrates. Order is observable (the model sees tools in this sequence):
- * resources, extensions, MCP, web, notebooks, LSP, browser, background
- * shells, plan mode, then the subagent/task tools.
+ * The chat's extra tools in offer order. The order is part of the prompt (the model sees
+ * tools in this sequence): resources, extensions, MCP, web, notebooks, LSP, browser,
+ * background shells, plan mode, then the subagent/task tools.
  */
 export function assembleExtraTools(o: ExtraToolInputs): Tool[] {
   // Web tools ask before they run (perm ASK_FIRST); ANU_WEB=0 leaves them out.

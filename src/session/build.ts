@@ -57,7 +57,7 @@ export interface SessionSetup {
 }
 
 /** A built session: the runtime and the parts the TUI shows (/hooks, /mcp, extension commands). */
-export interface Session {
+export interface BuiltSession {
   runtime: ChatRuntime;
   resources: Resources;
   readResources(): Resources;
@@ -69,15 +69,12 @@ export interface Session {
   warnings: string[];
 }
 
-/** The assembled session; `BuiltSession` avoids confusion with src/sessions/ (run storage). */
-export type BuiltSession = Session;
-
 /**
  * Builds a chat session: resources, permissions, hooks, extensions and MCP servers, then the runtime. The MCP
  * servers start connecting at once; the first message waits for them. `reserved` are command names extensions
  * may not take.
  */
-export async function buildSession(o: SessionSetup, asker: Asker, reserved: string[] = []): Promise<Session> {
+export async function buildSession(o: SessionSetup, asker: Asker, reserved: string[] = []): Promise<BuiltSession> {
   // Tests with a fake model use only the local provider (ChatRuntime's default for makeLLM).
   const registry = o.makeLLM ? undefined : loadRegistry(o.env, o.root);
   const readResources = () => loadResources({ env: o.env, root: o.root, includeGlobal: o.includeGlobal, flags: o.resourceFlags });
