@@ -22,11 +22,12 @@ function memTransport(): Transport {
 
 const cfg = (name: string): McpServerConfig => ({ name, type: 'stdio', command: name, args: [], env: {}, source: 'test' });
 
-function manager() {
+function manager(lazy = false) {
   return new McpManager([cfg('docs'), cfg('broken')], {
     root: process.cwd(),
     timeoutMs: 5000,
     toolTimeoutMs: 5000,
+    lazy,
     connect: (c) => {
       if (c.name === 'broken') throw new Error('spawn broken ENOENT');
       return memTransport();
@@ -49,6 +50,23 @@ describe('McpManager', () => {
     expect(await tools[0]!.run({ text: 'yo' }, ctx)).toBe('echo: yo');
     await expect(tools[1]!.run({}, ctx)).rejects.toBeInstanceOf(ToolError);
     expect(m.describe()).toEqual(['  docs  connected (stdio)  2 tools, 1 prompt, 1 resource', '  broken  failed: spawn broken ENOENT']);
+    await m.close();
+  });
+
+  test('lazy mode offers one discovery tool: list, describe and call through it; allTools still lists everything', async () => {
+    const m = manager(true);
+    await m.ready();
+    const tools = m.tools();
+    expect(tools.map((t) => t.schema.name)).toEqual(['mcp']);
+    expect(m.allTools().map((t) => t.schema.name)).toEqual(['mcp__docs__echo', 'mcp__docs__fail']);
+    const meta = tools[0]!;
+    expect(await meta.run({ op: 'list' }, ctx)).toContain('docs:\n- echo: Echoes text');
+    const described = JSON.parse(await meta.run({ op: 'describe', server: 'docs', tool: 'echo' }, ctx));
+    expect(described.name).toBe('mcp__docs__echo');
+    expect(described.parameters).toMatchObject({ type: 'object' });
+    expect(await meta.run({ op: 'call', server: 'docs', tool: 'echo', args: { text: 'yo' } }, ctx)).toBe('echo: yo');
+    await expect(meta.run({ op: 'describe', server: 'docs', tool: 'nope' }, ctx)).rejects.toThrow('no such MCP tool: docs/nope');
+    await expect(meta.run({ op: 'dance' }, ctx)).rejects.toThrow('op must be');
     await m.close();
   });
 

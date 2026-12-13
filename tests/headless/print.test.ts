@@ -41,19 +41,36 @@ describe('runPrint', () => {
     const lines = r.out.trim().split('\n');
     expect(lines.length).toBe(1);
     const res = JSON.parse(lines[0]!);
-    expect(res).toMatchObject({ type: 'result', subtype: 'success', is_error: false, result: 'the answer', status: 'done', num_turns: 1 });
+    expect(res).toMatchObject({ schema: 1, type: 'result', subtype: 'success', is_error: false, result: 'the answer', status: 'done', num_turns: 1 });
     expect(typeof res.session_id).toBe('string');
   });
 
   test('stream-json prints init, the events and the result', async () => {
     const r = await run('stream-json');
-    const types = r.out.trim().split('\n').map((l) => JSON.parse(l).type);
+    const lines = r.out.trim().split('\n').map((l) => JSON.parse(l));
+    const types = lines.map((l) => l.type);
     expect(types[0]).toBe('system');
+    expect(lines[0]).toMatchObject({ schema: 1, subtype: 'init' });
+    expect(lines.at(-1)).toMatchObject({ schema: 1, type: 'result' });
     expect(types).toContain('user');
     expect(types).toContain('assistant');
     expect(types).not.toContain('delta');
     expect(types.at(-1)).toBe('result');
   });
+
+  test('SIGINT stops the turn and exits 130', async () => {
+    const hanging = () => ({
+      chat: (req: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          req.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        }),
+    }) as unknown as LLM;
+    const pending = run('json', false, hanging);
+    await Bun.sleep(100);
+    process.emit('SIGINT');
+    const r = await pending;
+    expect(r.code).toBe(130);
+  }, 30_000);
 
   test('a model that fails gives an error result and a non-zero exit', async () => {
     const r = await run('json', false, () => ({
@@ -64,6 +81,25 @@ describe('runPrint', () => {
     const res = JSON.parse(r.out.trim().split('\n').at(-1)!);
     expect(res.is_error).toBe(true);
     expect(r.code).not.toBe(0);
+  });
+
+  test('a broken pipe on the init line still removes the SIGINT handler', async () => {
+    const root = makeRepo(fixtureFiles('js-add'));
+    const home = mkdtempSync(join(tmpdir(), 'parmanu-print-'));
+    const env = { ...DEFAULT_ENV, ANU_CTX: '32768', ANU_LIBINDEX: '0', ANU_HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude') };
+    const before = process.listenerCount('SIGINT');
+    await expect(
+      runPrint({
+        setup: { root, env, model: 'fake-model', baseUrl: 'http://127.0.0.1:9/v1', apiKey: undefined, includeGlobal: false, wallMs: 60_000, makeLLM: () => new FakeLLM([say('the answer')]) },
+        prompt: 'what is it?',
+        format: 'stream-json',
+        out: () => {
+          throw new Error('broken pipe');
+        },
+        err: () => {},
+      }),
+    ).rejects.toThrow('broken pipe');
+    expect(process.listenerCount('SIGINT')).toBe(before);
   });
 
   test('the text answer goes out as the model wrote it, escapes included: a pipe or a file is read by a program; a terminal is cleaned by the CLI', async () => {

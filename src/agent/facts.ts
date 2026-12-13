@@ -1,7 +1,7 @@
 /** What the harness observes about the work tree: change detection, file reads, and the facts a compaction hands over. */
 
 import { readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { changedFiles, fileAtRef, git } from '../git/git';
 import type { State } from './state';
 
@@ -53,9 +53,16 @@ export function turnFacts(a: State): string {
   const check = a.check ? `\`${a.check}\`; latest exit: ${a.lastCheck?.code ?? 'not run'}` : 'none registered';
   const touched = [...new Set(a.ctx.edits.map((e) => e.path))].join(', ');
   const todos = openTodos(a);
+  // The meter a small model cannot compute itself: how much of its window the conversation already takes, and how
+  // long the run has been going. Whole minutes keep the line stable within a turn (and in recorded requests).
+  const used = a.session.tokens();
+  const windowK = Math.round(a.budget.window / 1000);
+  const pct = a.budget.window > 0 ? Math.round((100 * used) / a.budget.window) : 0;
+  const elapsedMin = Math.max(0, Math.floor((Date.now() - (a.deadline - a.deps.wallMs)) / 60_000));
   return [
     HARNESS_HEADING.trimEnd(),
     `- Loop turn: ${a.turn}; time left: ${seconds}s.`,
+    `- Context: ~${Math.round(used / 1000)}k of ~${windowK}k tokens (${pct}%); elapsed ${elapsedMin}m.`,
     `- Check: ${check}.`,
     `- Green checkpoint: ${a.green ? `yes (turn ${a.greenTurn})` : 'none yet'}.`,
     `- Files touched by the last tool batch: ${touched || 'none'}.`,
@@ -65,8 +72,23 @@ export function turnFacts(a: State): string {
   ].join('\n');
 }
 
+/** Files successfully read in this run, most recent occurrence last, capped so the facts stay a navigational aid. */
+function filesRead(a: State): string[] {
+  const seen = new Map<string, number>();
+  let order = 0;
+  for (const e of a.deps.ledger.ofType('tool_call')) {
+    if (e.name !== 'read' || e.ok !== true) continue;
+    const p = typeof e.path === 'string' ? e.path : (e.args as Record<string, unknown> | undefined)?.path;
+    if (typeof p !== 'string') continue;
+    const rel = relative(a.deps.root, resolve(a.deps.root, p)).split('\\').join('/');
+    if (rel && !rel.startsWith('..')) seen.set(rel, order++);
+  }
+  return [...seen.entries()].sort((x, y) => x[1] - y[1]).map(([f]) => f).slice(-8);
+}
+
 export function harnessFacts(a: State): string {
   const changed = changedFiles(a.deps.root, a.base);
+  const read = filesRead(a);
   const stat = git(a.deps.root, ['diff', '--stat', a.base]).out.trim();
   const notes = a.deps.ledger.ofType('note').map((r) => `- ${String(r.text)}`);
   const todos = openTodos(a);
@@ -76,6 +98,7 @@ export function harnessFacts(a: State): string {
   return [
     FACTS_HEADING,
     `- Files changed: ${changed.length ? changed.join(', ') : 'none'}`,
+    read.length ? `- Files read: ${read.join(', ')}` : '',
     stat ? `- Diff stat:\n${stat}` : '',
     `- Check: ${check}`,
     `- Green checkpoint: ${a.green ? `last passed at turn ${a.greenTurn}` : 'none yet'}`,

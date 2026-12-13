@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { formatProgress, main, type CliIO } from '../src/cli';
+import { InfraError } from '../src/llm/client';
 import { Session } from '../src/agent/session';
 import { addTurn } from '../src/sessions/turns';
 import { VERSION } from '../src/version';
@@ -62,6 +63,15 @@ describe('main', () => {
     expect(await main(['run', '--loose', '--no-global', 'Fix add in math.js'], x)).toBe(0);
     expect(x.outs.join('\n')).toContain('parmanu done (verified)');
     expect(x.errs.join('\n')).toContain('● loose 1');
+  }, 60_000);
+
+  test('an agent infra error says how to resume once, without repeating it as progress', async () => {
+    const root = makeRepo(fixtureFiles('js-add'));
+    const x = io(root, [() => { throw new InfraError('LLM request rejected: HTTP 402. The session is saved.'); }]);
+    x.env.ANU_CTX = '32768';
+    expect(await main(['run', '--agent', '--no-global', 'Fix add in math.js'], x)).toBe(2);
+    expect(x.outs.join('\n')).toContain('Resume it with: anu resume.');
+    expect(x.errs.join('\n')).not.toContain('infrastructure error');
   }, 60_000);
 });
 

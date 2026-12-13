@@ -545,14 +545,30 @@ export class ChatRuntime {
    * user asks them, and "don't ask again" adds a rule for the command or switches to acceptEdits for an edit.
    */
   private async permit(perms: Permissions, name: string, args: Record<string, unknown>, readOnly: boolean): Promise<string | null> {
-    const d = perms.decide({ name, args, readOnly });
+    // A lazy MCP call acts on one underlying tool and its discovery ops only read, so rules and the prompt judge
+    // the call that will actually run, not the aggregate `mcp` tool.
+    let effName = name;
+    let effArgs = args;
+    let effReadOnly = readOnly;
+    if (name === 'mcp' && this.o.mcp) {
+      if (args.op === 'list' || args.op === 'describe') effReadOnly = true;
+      else if (args.op === 'call') {
+        const target = this.o.mcp.callTarget(args.server, args.tool);
+        if (target) {
+          effName = target.name;
+          effReadOnly = target.readOnly;
+          effArgs = args.args && typeof args.args === 'object' && !Array.isArray(args.args) ? (args.args as Record<string, unknown>) : {};
+        }
+      }
+    }
+    const d = perms.decide({ name: effName, args: effArgs, readOnly: effReadOnly });
     if (d.kind === 'allow') return null;
     if (d.kind === 'deny') return d.reason;
-    const { tool, detail } = describeCall(name, args);
+    const { tool, detail } = describeCall(effName, effArgs);
     const approve = this.o.asker.approveTool;
     if (!approve) return `Not run: ${tool} needs the user's permission, and nobody can give it here.`;
-    const edit = EDIT_TOOLS.includes(name);
-    const rule = suggestRule(name, args);
+    const edit = EDIT_TOOLS.includes(effName);
+    const rule = suggestRule(effName, effArgs);
     // An ask rule asks every time: no "don't ask again" for it.
     const always = d.rule ? undefined : edit ? "don't ask again: accept edits" : `don't ask again for ${rule}`;
     const a = await approve.call(this.o.asker, { tool, detail, ...(d.rule ? { rule: d.rule.text } : {}), ...(always ? { always } : {}) });

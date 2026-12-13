@@ -56,6 +56,13 @@ describe('Transcript', () => {
     expect(text(t, 120).slice(-2)).toEqual(['stopped: Interrupted.', 'connection refused. The session is saved; send a message to continue.']);
   });
 
+  test('an infra_error is shown once and says to continue here, not with a CLI command', () => {
+    const t = new Transcript();
+    expect(t.apply({ t: 'ledger', r: { t: 'infra_error', ts: 0, message: 'LLM request rejected: HTTP 402' } })).toBe(false);
+    t.apply({ t: 'done', res: res('infra_error', 'LLM request rejected: HTTP 402. The session is saved.') });
+    expect(text(t, 200)).toEqual(['infra_error: LLM request rejected: HTTP 402. The session is saved. Send a message to continue.']);
+  });
+
   test('replay rebuilds messages, tools and summaries from the ledger', () => {
     const t = new Transcript();
     t.note('old');
@@ -83,6 +90,8 @@ describe('Transcript', () => {
   test('argSummary picks the telling argument', () => {
     expect(argSummary({ path: 'a.ts', old: 'x' })).toBe('a.ts');
     expect(argSummary({ cmd: 'ls\npwd' })).toBe('ls');
+    // A bash description leads the header, with the command kept after it.
+    expect(argSummary({ cmd: 'ls -la\necho done', description: 'list the files' })).toBe('list the files · ls -la');
     expect(argSummary({ n: 1 })).toBe('{"n":1}');
   });
 

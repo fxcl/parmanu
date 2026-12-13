@@ -27,14 +27,14 @@ export function clipTokens(text: string, maxTokens: number): string {
 }
 
 export function skillIndex(skills: SkillRef[]): string {
-  return clipTokens(skills.map((s) => `- ${s.name}: ${s.description}`).join('\n'), BUDGETS.skills);
+  return clipTokens(skills.filter((s) => !s.disableModelInvocation).map((s) => `- ${s.name}: ${s.description}`).join('\n'), BUDGETS.skills);
 }
 
 export function buildBrief(b: BriefInput): { system: string; user: string } {
   const system = [
     CORE_RULES,
     b.rulesText.trim() ? `# Project rules\n${clipTokens(b.rulesText.trim(), BUDGETS.rules)}` : '',
-    b.skills.length ? `# Skills\nLoad one with the skill tool when it applies:\n${skillIndex(b.skills)}` : '',
+    b.skills.some((s) => !s.disableModelInvocation) ? `# Skills\nLoad one with the skill tool when it applies:\n${skillIndex(b.skills)}` : '',
     `# Phase: ${b.phase}\n${b.phaseRules}`,
   ]
     .filter(Boolean)

@@ -4,7 +4,8 @@ import { repoOverview } from '../brief/workingset';
 import { Interrupted } from '../llm/abortable';
 import { ContextOverflowError, InfraError } from '../llm/client';
 import type { ChatRequest, Message } from '../llm/types';
-import { estimate, lastTurn, shrinkToolResults, type Session } from './session';
+import { relative } from 'node:path';
+import { estimate, recentTail, shrinkToolResults, type Session } from './session';
 import { COMPACT_REQUEST, taskMessage } from './prompt';
 import { schemasFor } from './schemas';
 import { FACTS_HEADING, harnessFacts } from './facts';
@@ -17,11 +18,18 @@ const HANDOVER_MARK = '# Handover note from earlier in this run\n';
 /** The head's note when none could be written. It says so itself, so it is never carried forward as a note. */
 const NO_NOTE = '(No handover note was written; rely on the facts below and re-read the files you need.)';
 
-/** How much of the previous note travels with the next request: a note is a nicety, the window is not. */
-const PREVIOUS_MAX = 4000;
+/**
+ * How much of the previous note travels with the next request, in characters: a note is a nicety, the window
+ * is not. It grows with the window so a large window does not truncate a note that would fit whole, and stays
+ * floored on small windows where the fit logic below can still drop it.
+ */
+const previousMaxFor = (window: number) => Math.min(8000, Math.max(4000, Math.floor(window * 0.25)));
 
-/** The most the handover note may be long. */
-const NOTE_TOKENS = 3000;
+/** The most the handover note may be long, in tokens: scaled with the window and capped so it stays a handover. */
+const noteTokensFor = (window: number) => Math.min(8000, Math.max(2000, Math.floor(window * 0.08)));
+
+/** How much of the newest complete turns stays verbatim after the note, in tokens. */
+const keepTokensFor = (window: number) => Math.min(8000, Math.max(1000, Math.floor(window * 0.25)));
 
 /** What the request keeps free for itself and for the answer: the old tool results are cut down until it does. */
 const RESERVE = 4000;
@@ -54,7 +62,8 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
   let carry = '';
   if (previous) {
     // A note too long to carry whole is cut in the middle, so its next steps, which come last, stay.
-    const kept = previous.length <= PREVIOUS_MAX ? previous : `${previous.slice(0, Math.floor(PREVIOUS_MAX * 0.6))}\n[... the middle of the earlier note was cut here]\n${previous.slice(-Math.floor(PREVIOUS_MAX * 0.4))}`;
+    const previousMax = previousMaxFor(budget.window);
+    const kept = previous.length <= previousMax ? previous : `${previous.slice(0, Math.floor(previousMax * 0.6))}\n[... the middle of the earlier note was cut here]\n${previous.slice(-Math.floor(previousMax * 0.4))}`;
     carry = `\n\nThe previous handover note of this run follows. Carry forward what still matters; drop what is done:\n\n${kept}`;
   }
   // The compaction request itself has to fit, the previous note it carries included: the old tool results are cut
@@ -64,7 +73,7 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
   const chatRequest = (ms: Message[], text: string): ChatRequest => ({
     messages: [...ms, { role: 'user', content: text }],
     tools,
-    maxTokens: NOTE_TOKENS,
+    maxTokens: noteTokensFor(budget.window),
     think: false,
   });
   // Tools and the request itself are part of what has to fit; RESERVE remains the minimum kept free.
@@ -86,7 +95,10 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
   try {
     // Same tools as the run, so the cached prompt prefix stays valid and only the request is new.
     const r = await deps.llm.chat(chatRequest(msgs, ask + carry));
-    note = r.content.trim();
+    // A reply that calls a tool instead of writing the note has no usable note in its text: reject it and
+    // fall back below, rather than carrying a fragment the model never meant as a handover.
+    if (r.toolCalls?.length) deps.ledger.append('compact_failed', { reason: 'tool_calls', turn: a.turn });
+    else note = r.content.trim();
   } catch (e) {
     // The note is a nicety; the conversation is what has to shrink. When the server's window is smaller than the
     // estimate, even the request for the note does not fit: the conversation is cut down without it.
@@ -99,22 +111,49 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
       ? `This note is from the compaction before this one. The work done since was not summarized, so check what it says before you follow its next steps.\n\n${previous}`
       : NO_NOTE;
   }
-  const keep = lastTurn(session.messages);
-  const keepTokens = est(keep);
+  // The newest complete turns stay verbatim after the note: they are what the next steps act on, and a summary
+  // of them would only paraphrase what the model can still read exactly.
+  const kept = recentTail(session.messages, keepTokensFor(budget.window));
+  // What the retained tail does not cover is now covered by the note alone. Say so, and name where the full
+  // transcript still lives, so the model treats the note as lossy instead of guessing at what was cut.
+  const coverage =
+    session.messages.length - kept.length > 2
+      ? `\n\nCoverage: the messages before the retained tail are covered only by the handover note above; the full transcript is kept in ${relative(deps.root, deps.sessionPath).split('\\').join('/')} if you need to check it.`
+      : '';
   const head: Message[] = [
     session.messages[0],
     {
       role: 'user',
-      content: `${taskMessage(a.task, repoOverview(deps.root, 800), budget.window)}\n\n${HANDOVER_MARK}${note}\n\n${harnessFacts(a)}\n\nContinue the work from here.`,
+      content: `${taskMessage(a.task, repoOverview(deps.root, 800), budget.window)}\n\n${HANDOVER_MARK}${note}\n\n${harnessFacts(a)}${coverage}\n\nContinue the work from here.`,
     },
   ];
-  session.rebase(head, keepTokens < budget.window * 0.15 ? keep : [], `compact-${reason}`, before);
+  // An automatic compaction that would not shrink the conversation buys nothing and would be retried every turn,
+  // each time paying for a summary request. The baseline is the measured size (`before`), not the character
+  // estimate: a server that counted nearly a full window compacts even when the estimate is low. Manual
+  // (/compact) and overflow compactions still run: the person asked, or the server already refused the prompt.
+  if ((reason === 'soft' || reason === 'hard') && est([...head, ...kept]) >= before) {
+    a.compactBlocked = true;
+    a.compactBlockedAt = before;
+    deps.ledger.append('compact_skipped', { reason: 'not_shrinking', before, afterEst: est([...head, ...kept]), turn: a.turn });
+    return;
+  }
+  a.compactBlocked = false;
+  a.compactBlockedAt = 0;
+  session.rebase(head, kept, `compact-${reason}`, before);
   deps.ledger.append('compact', { reason, before, after: session.tokens(), requestBefore, requestAfter: inputOf(session.messages), turn: a.turn });
 }
 
 export async function maybeCompact(a: State, level: 'soft' | 'hard', size: RequestSizes): Promise<void> {
   const t = a.session.tokens(size.requestOnly);
   const total = t + size.outputTokens;
+  if (a.compactBlocked) {
+    // Blocked because the replacement would not have shrunk the conversation at that size. It stays blocked
+    // until the conversation has grown materially past that size, when a compaction can shrink it again;
+    // latching for the whole run would leave only the server-overflow path to force one later.
+    if (total <= a.compactBlockedAt + Math.max(4000, Math.floor(a.budget.window * 0.15))) return;
+    a.compactBlocked = false;
+    a.compactBlockedAt = 0;
+  }
   if (level === 'soft' && (t <= a.budget.soft || a.lastEditFailed)) return; // not mid-way through a failed edit
   if (level === 'hard' && t <= a.budget.hard && total <= a.budget.window) return;
   await compact(a, level);

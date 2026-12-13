@@ -33,6 +33,10 @@ export function argSummary(args: unknown): string {
   const a = args as Record<string, unknown>;
   // The ledger cuts long arguments to a JSON prefix ({_truncated}); the path comes first, so it is still there.
   if (typeof a._truncated === 'string') return partialArgs(a._truncated).path || '';
+  // A bash call carries the model's own one-line description of the command; it reads better than the raw
+  // command as a header, with the command kept after it so nothing is hidden.
+  if (typeof a.cmd === 'string' && typeof a.description === 'string' && a.description.trim())
+    return `${a.description.split('\n')[0]!.trim()} · ${a.cmd.split('\n')[0]!}`;
   for (const k of ['path', 'cmd', 'pattern', 'text']) if (typeof a[k] === 'string') return String(a[k]).split('\n')[0]!;
   return JSON.stringify(args);
 }
@@ -106,7 +110,7 @@ export class Transcript {
           this.entries.push({ k: 'tool', name: clean(String(r.name)), args: r.args, ok: Boolean(r.ok), output: clean(String(r.output ?? '')) });
           return true;
         }
-        if (SKIP.has(r.t)) return false;
+        if (r.t === 'infra_error' || SKIP.has(r.t)) return false;
         const line = formatProgress(r);
         if (!line) return false;
         this.note(line.trim());
@@ -116,7 +120,10 @@ export class Transcript {
         this.endStreams();
         this.dropCalling();
         const s = clean(e.res.summary).trim();
-        if (e.res.status !== 'done') this.note(`${e.res.status}: ${s}`, 'yellow');
+        if (e.res.status !== 'done') {
+          const why = e.res.status === 'infra_error' ? `${s} Send a message to continue.`.trim() : s;
+          this.note(`${e.res.status}: ${why}`, 'yellow');
+        }
         else if (s && s !== this.lastAnswer) {
           this.entries.push({ k: 'assistant', text: s, live: false });
           this.lastAnswer = s;

@@ -1,7 +1,7 @@
-import { isContextOverflow } from './errors';
+import { isContextOverflow, PAYMENT_REQUIRED } from './errors';
 import type { Profile } from './profiles';
 import { type Delta, readStream, StreamError } from './stream';
-import { bodyText, networkFailure, shownUrl } from './transport';
+import { bodyText, isConnectionRefused, isLoopbackUrl, networkFailure, retryAfterMs, RetryWaiter, retryWaitBudgetMs, shownUrl } from './transport';
 import { parseToolCallsFromText, uniqueCallIds } from './toolparse';
 import type { ChatRequest, ChatResult, LLM, Message, ToolCall, ToolSchema } from './types';
 
@@ -17,6 +17,8 @@ export interface ClientOptions {
   fetchFn?: typeof fetch;
   retries?: number;
   backoffMs?: number;
+  /** Ceiling on total waiting between this request's retries; ANU_RETRY_WAIT_MS when unset. */
+  retryWaitMs?: number;
   /** Extra request headers (models.json provider headers, e.g. Azure's api-key). */
   headers?: Record<string, string>;
 }
@@ -152,11 +154,19 @@ export class OpenAIClient implements LLM {
     const url = `${this.o.baseUrl.replace(/\/$/, '')}/chat/completions`;
     let lastErr = '';
     const limit = timeoutMs ?? this.o.profile.timeoutMs;
+    const waiter = new RetryWaiter(this.o.retryWaitMs ?? retryWaitBudgetMs());
     let attempts = 0;
+    // A refused loopback connection means no server was started there; three tries are enough to say so,
+    // however many retries a remote failure would get.
+    let localRefused = false;
+    let afterMs: number | null = null;
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (signal?.aborted) break;
       attempts++;
-      if (attempt > 0) await Bun.sleep(backoff * attempt);
+      if (attempt > 0) {
+        if (!(await waiter.wait(attempt, backoff, afterMs))) break;
+        afterMs = null;
+      }
       try {
         const res = await f(url, {
           method: 'POST',
@@ -183,19 +193,24 @@ export class OpenAIClient implements LLM {
         if (res.status < 500 && res.status !== 408 && res.status !== 429) {
           // The usual causes are a base URL without /v1 or a model the server does not have loaded.
           const rejected =
-            res.status === 404
-              ? `${shownUrl(this.o.baseUrl)} has no chat/completions endpoint or does not serve the model ${this.o.profile.model}; check --base-url (it usually ends in /v1) and the model name`
-              : lastErr;
+            res.status === 402
+              ? PAYMENT_REQUIRED
+              : res.status === 404
+                ? `${shownUrl(this.o.baseUrl)} has no chat/completions endpoint or does not serve the model ${this.o.profile.model}; check --base-url (it usually ends in /v1) and the model name`
+                : lastErr;
           throw new InfraError(`LLM request rejected: ${rejected}`);
         }
+        afterMs = retryAfterMs(res.headers);
       } catch (e) {
         if (e instanceof StreamError && e.overflow) throw new ContextOverflowError(`LLM request rejected: ${e.message} (reported mid-stream)`);
         if (e instanceof InfraError) throw e;
+        if (isConnectionRefused(e) && isLoopbackUrl(this.o.baseUrl)) localRefused = true;
         // A failure inside the stream is already put into words; a network error is only a name and a code.
         lastErr = e instanceof StreamError ? e.message : networkFailure(e as Error, this.o.baseUrl);
         // The caller sized the limit to the time it has left; the same request would only run that time out again.
         if (timeoutMs !== undefined && lastErr === 'TimeoutError') break;
       }
+      if (localRefused && attempts >= 3) break;
     }
     throw new InfraError(`LLM request failed after ${attempts} attempts: ${lastErr}`);
   }

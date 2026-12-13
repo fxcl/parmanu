@@ -189,11 +189,31 @@ export function shrinkToolResults(messages: Message[], maxChars: number, keepLas
   });
 }
 
-/** The messages that make up the last complete turn: an assistant reply with tool calls and all its results. */
-export function lastTurn(messages: Message[]): Message[] {
-  for (let i = messages.length - 1; i >= 0; i--) {
+/**
+ * The newest suffix of complete turns that fits `maxTokens`: several turns stay verbatim when they fit, because
+ * recent tool results are usually what the next steps act on. A cut never lands inside a tool group and never
+ * keeps a reply whose tool calls were not all answered, so the kept tail is always a legal conversation suffix.
+ * Indexes below `minIndex` (the system message and the task head) are never kept.
+ */
+export function recentTail(messages: Message[], maxTokens: number, minIndex = 2): Message[] {
+  const answered = new Set(messages.filter((m) => m.role === 'tool').map((m) => m.toolCallId));
+  let danglingBefore = -1;
+  // A cut inside an assistant reply's tool group crosses that group; every other cut is clean.
+  const crosses = new Array<boolean>(messages.length + 1).fill(false);
+  for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
-    if (m.role === 'assistant') return m.toolCalls?.length ? messages.slice(i) : [];
+    if (m.role !== 'assistant' || !m.toolCalls?.length) continue;
+    if (m.toolCalls.some((c) => !answered.has(c.id))) danglingBefore = i;
+    let end = i + 1;
+    while (end < messages.length && messages[end].role === 'tool') end++;
+    for (let j = i + 1; j < end; j++) crosses[j] = true;
   }
-  return [];
+  let start = messages.length;
+  let tokens = 0;
+  for (let i = messages.length - 1; i >= minIndex; i--) {
+    tokens += estimate(messages[i]);
+    if (tokens > maxTokens) break;
+    if (i > danglingBefore && !crosses[i]) start = i;
+  }
+  return messages.slice(start);
 }

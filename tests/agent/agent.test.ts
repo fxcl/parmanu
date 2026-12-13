@@ -756,7 +756,8 @@ export function mul(a, b) {
     const first = new Model([calls(['read', { path: 'math.js' }], ['set_check', { cmd: CHECK }]), 'infra']);
     const r1 = await runAgent(s.deps(first), 'Fix add in math.js');
     expect(r1.status).toBe('infra_error');
-    expect(r1.summary).toContain('anu resume');
+    expect(r1.summary).toContain('session is saved');
+    expect(r1.summary).not.toContain('anu resume');
 
     const second = new Model([calls(FIX), calls(FINISH)]);
     const r2 = await resumeAgent(s.deps(second));

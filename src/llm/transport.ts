@@ -26,6 +26,59 @@ export function networkFailure(e: { name?: string; code?: unknown }, baseUrl: st
   return code ?? e.name ?? 'network error';
 }
 
+/** The loopback test networkFailure already uses, exported for the retry loops' local-refusal cap. */
+export const isLoopbackUrl = (baseUrl: string): boolean => LOOPBACK.test(baseUrl);
+
+/** True when a fetch failed because nothing listened. Bun reports it as a ConnectionRefused code; other runtimes as ECONNREFUSED. */
+export function isConnectionRefused(e: unknown): boolean {
+  const o = e as { code?: unknown; name?: string; message?: string } | null;
+  return o?.code === 'ConnectionRefused' || o?.code === 'ECONNREFUSED' || o?.name === 'ConnectionRefused' || /ECONNREFUSED|connection refused/i.test(o?.message ?? '');
+}
+
+/** A Retry-After header in milliseconds: whole seconds or an HTTP date, capped so one header cannot park a run. */
+export function retryAfterMs(headers: Headers, now = Date.now()): number | null {
+  const raw = headers.get('retry-after');
+  if (raw === null) return null;
+  const secs = Number(raw);
+  if (Number.isFinite(secs) && secs >= 0) return Math.min(secs * 1000, 60_000);
+  const at = Date.parse(raw);
+  return Number.isFinite(at) ? Math.max(0, Math.min(at - now, 60_000)) : null;
+}
+
+/** The default ceiling on time spent waiting between retries of one request; ANU_RETRY_WAIT_MS overrides it. */
+export const DEFAULT_RETRY_WAIT_MS = 120_000;
+
+export function retryWaitBudgetMs(env: Record<string, string | undefined> = process.env): number {
+  const n = Number(env.ANU_RETRY_WAIT_MS);
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_RETRY_WAIT_MS;
+}
+
+/**
+ * Paces the retries of one request: exponential backoff with ±10% jitter, a server's Retry-After when it gave
+ * one, and a total waiting budget kept apart from the turn's wall clock. `wait` returns false when the next
+ * wait would spend past the budget, so the caller stops instead of parking the run. Streamed partials already
+ * sent downstream cannot be withdrawn when a retry resends the whole request; non-streamed replies can.
+ */
+export class RetryWaiter {
+  private spent = 0;
+
+  constructor(
+    private budgetMs: number,
+    private random: () => number = Math.random,
+    private sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms),
+  ) {}
+
+  /** Waits before retry `attempt` (1-based). Returns false without waiting when the budget is spent. */
+  async wait(attempt: number, baseMs: number, afterMs: number | null = null): Promise<boolean> {
+    const backoff = Math.min(baseMs * 2 ** Math.max(0, attempt - 1), 60_000);
+    const planned = afterMs ?? Math.round(backoff * (0.9 + this.random() * 0.2));
+    if (this.spent + planned > this.budgetMs) return false;
+    this.spent += planned;
+    if (planned > 0) await this.sleep(planned);
+    return true;
+  }
+}
+
 /**
  * The start of a failed response's body, at most `limit` bytes of it. It is read to classify the failure and never
  * quoted: error messages reach the model. Read through a reader where there is one, so a body without an end is

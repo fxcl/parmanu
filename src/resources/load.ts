@@ -115,7 +115,7 @@ export function systemFor(r: Resources): { replace?: string; append?: string } {
   return { ...(r.systemReplace !== undefined ? { replace: r.systemReplace } : {}), ...(append ? { append } : {}) };
 }
 
-/** The chat's extra tools: docs always, skill when there are skills. */
+/** The chat's extra tools: docs always, skill when a skill the model may invoke exists. */
 export function toolsFor(r: Resources): Tool[] {
-  return r.skills.length ? [docsTool, skillToolFor(r.skills)] : [docsTool];
+  return r.skills.some((s) => !s.disableModelInvocation) ? [docsTool, skillToolFor(r.skills)] : [docsTool];
 }

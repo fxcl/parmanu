@@ -16,9 +16,11 @@ import { LIBINDEX_USAGE, libindexMain } from './libindex/command';
 import { formatProgress } from './progress';
 import { exportHtml, exportJsonl, importJsonl } from './sessions/export';
 import { listSessions, registerRunsDir, resolveSession } from './sessions/index';
+import { humanBytes, runGc } from './sessions/gc';
 import { copyRun, readTurns, writeInfo } from './sessions/turns';
 import { OpenAIClient } from './llm/client';
 import { resolveApiKey } from './llm/key';
+import { syncCatalog } from './models/catalog';
 import { choicesFrom, filterChoices } from './models/choices';
 import { listLocal, type LocalModel } from './models/local';
 import { DEFAULT_BASE_URL, loadRegistry, resolveModel, trustProject } from './models/registry';
@@ -76,6 +78,7 @@ const USAGE = `Usage:
                                            continue the newest session, pick one, open one, or copy one
   anu export <id|dir> [--html|--jsonl] [-o <file>]   save a session as a web page or a JSONL export
   anu import <file>                      import a JSONL export into this repo
+  anu gc [--days <n>] [--dry-run|--yes]  recycle sessions untouched for at least n days (default 30; dry run unless --yes)
   ${LIBINDEX_USAGE.replace('Usage: ', '')}
 ${EVAL_USAGE}
   anu -p [--model <id>] "<task>"        one headless agent run with your settings (defaults: the 45/45 switches)
@@ -167,6 +170,10 @@ export interface RunFlags {
   'no-session'?: boolean;
   name?: string;
   'session-dir'?: string;
+  sync?: boolean;
+  days?: string;
+  'dry-run'?: boolean;
+  yes?: boolean;
   html?: boolean;
   jsonl?: boolean;
   output?: string;
@@ -206,6 +213,8 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
   if (argv[0] === 'eval') return evalMain(argv.slice(1), io);
   if (argv[0] === 'config') return configMain(argv.slice(1), io);
   if (argv[0] === 'libindex') return libindexCmd(argv.slice(1), io);
+  if (argv[0] === 'gc') return gcCmd(argv.slice(1), io);
+  if (argv[0] === 'models') return modelsCmd(argv.slice(1), io);
   if (argv[0] === 'export') return exportCmd(argv.slice(1), io);
   if (argv[0] === 'import') return importCmd(argv.slice(1), io);
   if (argv[0] === 'trust') return trustCmd(io);
@@ -238,6 +247,7 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
     }
     return rpc(root, v, io);
   }
+  if (cmd === 'acp') return acp(root, v, io);
   // -p runs the chat engine when a flag only it understands is given; plain -p stays the agent run.
   const chatPrint =
     v['output-format'] !== undefined ||
@@ -413,6 +423,61 @@ function importCmd(args: string[], io: CliIO): number {
   }
 }
 
+/** `anu gc [--days <n>] [--dry-run|--yes]`: recycle sessions untouched for at least n days; a preview unless --yes. */
+function gcCmd(args: string[], io: CliIO): number {
+  let p;
+  try {
+    p = parseArgs({ args, allowPositionals: true, options: { days: { type: 'string' }, 'dry-run': { type: 'boolean' }, yes: { type: 'boolean' } } });
+  } catch (e) {
+    io.err(`${(e as Error).message}\nUsage: anu gc [--days <n>] [--dry-run|--yes]`);
+    return 1;
+  }
+  const days = p.values.days === undefined ? 30 : Number(p.values.days);
+  if (!Number.isInteger(days) || days < 0 || p.positionals.length) {
+    io.err('Usage: anu gc [--days <n>] [--dry-run|--yes]');
+    return 1;
+  }
+  const root = resolve(io.cwd);
+  registerRunsDir(io.env, join(root, '.anu', 'runs'));
+  try {
+    const dryRun = !(p.values.yes && !p.values['dry-run']);
+    const r = runGc(io.env, { days, dryRun });
+    const bytes = r.candidates.reduce((n, c) => n + c.bytes, 0);
+    for (const c of r.candidates) io.out(`${c.id}  untouched since ${new Date(c.updated).toISOString().slice(0, 10)}  ${humanBytes(c.bytes)}  ${c.dir}`);
+    if (!r.candidates.length) io.out(`No sessions untouched for at least ${days} days.`);
+    else if (dryRun) io.out(`${r.candidates.length} session(s), ${humanBytes(bytes)}. Dry run; rerun with --yes to move them to the recycle bin.`);
+    else io.out(`Recycled ${r.removed.length} session(s), ${humanBytes(bytes)}.`);
+    for (const f of r.failed) io.err(`parmanu: could not recycle ${f.id}: ${f.error}`);
+    return r.failed.length ? 1 : 0;
+  } catch (e) {
+    io.err(`parmanu: ${(e as Error).message}`);
+    return 1;
+  }
+}
+
+/** `anu models --sync`: refresh the offline model catalog from models.dev; never runs on its own. */
+async function modelsCmd(args: string[], io: CliIO): Promise<number> {
+  let p;
+  try {
+    p = parseArgs({ args, allowPositionals: true, options: { sync: { type: 'boolean' } } });
+  } catch (e) {
+    io.err(`${(e as Error).message}\nUsage: anu models --sync`);
+    return 1;
+  }
+  if (!p.values.sync || p.positionals.length) {
+    io.err('Usage: anu models --sync   (refresh the offline model catalog; listing models is --list-models)');
+    return 1;
+  }
+  try {
+    const r = await syncCatalog(io.env);
+    io.out(`Model catalog synced: ${r.models} models -> ${r.path}`);
+    return 0;
+  } catch (e) {
+    io.err(`parmanu: ${(e as Error).message}; keeping the current catalog`);
+    return 1;
+  }
+}
+
 /** Splits rule lists the way Claude Code takes them: `--allowedTools "Bash(git *),Read" Edit`. */
 export function splitRules(lists: (string[] | undefined)[]): string[] {
   const out: string[] = [];
@@ -464,6 +529,19 @@ async function rpc(root: string, v: RunFlags, io: CliIO): Promise<number> {
   const { createInterface } = await import('node:readline');
   try {
     return await runRpc({ setup: s.setup, lines: io.lines ?? createInterface({ input: process.stdin }), out: lineOf(io.out), err: lineOf(io.err) });
+  } finally {
+    if (s.temp) rmSync(s.temp, { recursive: true, force: true });
+  }
+}
+
+/** `anu acp`: an Agent Client Protocol agent over stdio (JSON-RPC lines), for ACP editors. */
+async function acp(root: string, v: RunFlags, io: CliIO): Promise<number> {
+  const s = sessionSetup(root, v, io);
+  if (typeof s === 'number') return s;
+  const { runAcp } = await import('./acp/acp');
+  const { createInterface } = await import('node:readline');
+  try {
+    return await runAcp({ setup: s.setup, lines: io.lines ?? createInterface({ input: process.stdin }), out: lineOf(io.out), err: lineOf(io.err) });
   } finally {
     if (s.temp) rmSync(s.temp, { recursive: true, force: true });
   }
@@ -638,7 +716,7 @@ export async function runTask(o: TaskOpts, io: CliIO): Promise<number> {
     if (v.json) io.out(JSON.stringify(r));
     else {
       const line = formatProgress(r);
-      if (line) io.err(line);
+      if (line && r.t !== 'infra_error') io.err(line);
     }
   });
 
@@ -657,7 +735,10 @@ export async function runTask(o: TaskOpts, io: CliIO): Promise<number> {
     io.err(`parmanu: ${(e as Error).message}`);
     return 1;
   }
-  if (!v.json) io.out(`${res.summary}\nRun: ${runId} (see it with: anu ledger ${runId})`);
+  if (!v.json) {
+    const summary = res.status === 'infra_error' ? `${res.summary} Resume it with: anu resume.` : res.summary;
+    io.out(`${summary}\nRun: ${runId} (see it with: anu ledger ${runId})`);
+  }
   if (res.status === 'infra_error') return 2;
   return res.status === 'done' && res.verified ? 0 : 1;
 }

@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { settingsHome } from '../config/settings';
 import { resolveApiKey } from '../llm/key';
 import { readAuth, resolveKeyValue } from './auth';
+import { applyCatalog, catalogEntry, loadCatalog, type Catalog } from './catalog';
 import { type Api, PRESETS, presetFor } from './presets';
 import type { Level } from './thinking';
 
@@ -40,6 +41,8 @@ export interface ProviderDef {
 export interface Registry {
   providers: Record<string, ProviderDef>;
   warnings: string[];
+  /** The offline model catalog snapshot (models.dev, trimmed); absent in hand-built registries. */
+  catalog?: Catalog;
 }
 
 const APIS: Api[] = ['openai-completions', 'anthropic-messages'];
@@ -145,7 +148,7 @@ export function loadRegistry(env: Env, root: string): Registry {
     if (isTrusted(env, root)) readFile(project, providers, (s) => warnings.push(s), env);
     else warnings.push(`${project}: ignored, this project is not trusted (trust it with: anu trust)`);
   }
-  return { providers, warnings };
+  return { providers, warnings, catalog: loadCatalog(env) };
 }
 
 export interface Resolved {
@@ -161,7 +164,9 @@ export function resolveModel(reg: Registry, ref: string): Resolved {
   const providerName = head && head !== 'local' && reg.providers[head] ? head : 'local';
   const id = providerName === 'local' && head !== 'local' ? ref : ref.slice(slash + 1);
   const provider = reg.providers[providerName]!;
-  return { providerName, provider, model: provider.models.find((m) => m.id === id) ?? { id } };
+  const found = provider.models.find((m) => m.id === id) ?? { id };
+  const entry = reg.catalog ? catalogEntry(reg.catalog, id) : undefined;
+  return { providerName, provider, model: applyCatalog(found, entry, providerName === 'local') };
 }
 
 /** auth.json, then the provider's apiKey, then the preset's variable; local falls back to ANU_API_KEY / LlamaForge. Never log it. */

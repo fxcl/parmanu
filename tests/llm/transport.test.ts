@@ -1,5 +1,63 @@
 import { describe, expect, test } from 'bun:test';
-import { bodyText } from '../../src/llm/transport';
+import { bodyText, isConnectionRefused, isLoopbackUrl, retryAfterMs, retryWaitBudgetMs, RetryWaiter } from '../../src/llm/transport';
+
+describe('retry pacing', () => {
+  test('backoff grows exponentially with ±10% jitter', async () => {
+    const slept: number[] = [];
+    const sleep = async (ms: number) => {
+      slept.push(ms);
+    };
+    const low = new RetryWaiter(1_000_000, () => 0, sleep);
+    const none = new RetryWaiter(1_000_000, () => 0.5, sleep);
+    const high = new RetryWaiter(1_000_000, () => 0.999, sleep);
+    for (const w of [low, none, high]) {
+      expect(await w.wait(1, 1000)).toBe(true);
+      expect(await w.wait(2, 1000)).toBe(true);
+      expect(await w.wait(3, 1000)).toBe(true);
+    }
+    expect(slept).toEqual([900, 1800, 3600, 1000, 2000, 4000, 1100, 2200, 4399]);
+  });
+
+  test('a Retry-After wait wins over backoff and counts against one shared budget', async () => {
+    const slept: number[] = [];
+    const w = new RetryWaiter(250, () => 0.5, async (ms) => {
+      slept.push(ms);
+    });
+    expect(await w.wait(1, 1000, 200)).toBe(true);
+    expect(await w.wait(2, 1000, 200)).toBe(false); // 200 + 200 would pass the 250 budget
+    expect(slept).toEqual([200]);
+  });
+
+  test('a zero budget refuses even the first wait', async () => {
+    const w = new RetryWaiter(0, () => 0.5, async () => {});
+    expect(await w.wait(1, 1)).toBe(false);
+  });
+
+  test('Retry-After parses seconds and HTTP dates and is capped', () => {
+    const now = Date.parse('2026-01-01T00:00:00Z');
+    expect(retryAfterMs(new Headers(), now)).toBeNull();
+    expect(retryAfterMs(new Headers({ 'retry-after': '2' }), now)).toBe(2000);
+    expect(retryAfterMs(new Headers({ 'retry-after': '120' }), now)).toBe(60_000);
+    expect(retryAfterMs(new Headers({ 'retry-after': new Date(now + 5000).toUTCString() }), now)).toBe(5000);
+    expect(retryAfterMs(new Headers({ 'retry-after': 'soon' }), now)).toBeNull();
+  });
+
+  test('the wait budget reads ANU_RETRY_WAIT_MS and falls back when it is not a number', () => {
+    expect(retryWaitBudgetMs({})).toBe(120_000);
+    expect(retryWaitBudgetMs({ ANU_RETRY_WAIT_MS: '5000' })).toBe(5000);
+    expect(retryWaitBudgetMs({ ANU_RETRY_WAIT_MS: 'later' })).toBe(120_000);
+    expect(retryWaitBudgetMs({ ANU_RETRY_WAIT_MS: '-1' })).toBe(120_000);
+  });
+
+  test('loopback and refused classification', () => {
+    expect(isLoopbackUrl('http://127.0.0.1:11434/v1')).toBe(true);
+    expect(isLoopbackUrl('http://localhost:11434')).toBe(true);
+    expect(isLoopbackUrl('https://api.example.com')).toBe(false);
+    expect(isConnectionRefused(Object.assign(new Error('x'), { code: 'ConnectionRefused' }))).toBe(true);
+    expect(isConnectionRefused(new Error('connect ECONNREFUSED 127.0.0.1:11434'))).toBe(true);
+    expect(isConnectionRefused(new Error('socket hang up'))).toBe(false);
+  });
+});
 
 const enc = new TextEncoder();
 

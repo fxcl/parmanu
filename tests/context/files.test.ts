@@ -38,6 +38,13 @@ describe('skills', () => {
     expect(skillBody(skills[0]).trim()).toBe('Project body.');
   });
 
+  test('disable-model-invocation is parsed onto the skill ref', () => {
+    const root = makeRepo({ '.claude/skills/deploy/SKILL.md': '---\nname: deploy\ndescription: Deploy\n---\nBody.\n', '.claude/skills/person/SKILL.md': '---\nname: person\ndescription: Person only\ndisable-model-invocation: true\n---\nBody.\n' });
+    const skills = loadSkills(root, fakeHome(), false);
+    expect(skills.find((s) => s.name === 'person')?.disableModelInvocation).toBe(true);
+    expect(skills.find((s) => s.name === 'deploy')?.disableModelInvocation).toBe(false);
+  });
+
   test('parseFrontmatter strips quotes and returns the body', () => {
     expect(parseFrontmatter('---\nname: x\ndescription: "y z"\n---\nbody')).toEqual({ data: { name: 'x', description: 'y z' }, body: 'body' });
     expect(parseFrontmatter('no frontmatter')).toEqual({ data: {}, body: 'no frontmatter' });

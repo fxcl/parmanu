@@ -143,7 +143,7 @@ export async function setupRun(deps: RunDeps, task: string): Promise<RunState> {
     ask: (t) => ask(s, t),
     approveDestructive: (cmd) => s.asker.approveDestructive(cmd),
     loadSkill: (name) => {
-      const k = skills.find((x) => x.name === name);
+      const k = skills.find((x) => x.name === name && !x.disableModelInvocation);
       return k ? skillBody(k) : null;
     },
   };

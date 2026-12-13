@@ -22,8 +22,14 @@ export function wireEvent(e: ChatEvent): Record<string, unknown> {
 }
 
 /**
+ * The stream-json / json output schema version. Additive fields never bump it; a changed meaning does, and the
+ * bump is documented in docs/headless.md with the release that changed it.
+ */
+export const SCHEMA_VERSION = 1;
+
+/**
  * `anu -p` on the chat engine: builds a session, sends one message and prints the answer as text, one JSON result
- * or a stream of JSON lines. Returns the exit code: 0 done, 2 an infrastructure error, else 1.
+ * or a stream of JSON lines. Returns the exit code: 0 done, 2 an infrastructure error, 130 interrupted, else 1.
  */
 export async function runPrint(o: PrintOptions): Promise<number> {
   const started = Date.now();
@@ -39,28 +45,42 @@ export async function runPrint(o: PrintOptions): Promise<number> {
     if (e.t === 'delta' && !o.partial) return;
     line(wireEvent(e));
   });
-  if (o.format === 'stream-json') {
-    line({
-      type: 'system',
-      subtype: 'init',
-      session_id: runtime.state().runId,
-      model: runtime.state().model,
-      cwd: o.setup.root,
-      mcp_servers: (mcp?.servers() ?? []).map((s) => ({ name: s.name, status: s.status })),
-      permission_mode: runtime.permissionMode() ?? 'auto',
-      version: VERSION,
-    });
-  }
+  // Ctrl-C stops the turn (through the runtime's abort) instead of killing the process mid-write; the exit
+  // code then reports the interruption the way a signal death would.
+  let interrupted = false;
+  const onSigint = () => {
+    interrupted = true;
+    runtime.abort();
+  };
+  process.on('SIGINT', onSigint);
   let res = null;
   try {
+    // Inside the try: a failed init write (a closed pipe downstream) must not leak the handler or the
+    // subscription, which sit outside any cleanup the caller can reach once this rejects.
+    if (o.format === 'stream-json') {
+      line({
+        schema: SCHEMA_VERSION,
+        type: 'system',
+        subtype: 'init',
+        session_id: runtime.state().runId,
+        model: runtime.state().model,
+        cwd: o.setup.root,
+        mcp_servers: (mcp?.servers() ?? []).map((s) => ({ name: s.name, status: s.status })),
+        permission_mode: runtime.permissionMode() ?? 'auto',
+        version: VERSION,
+      });
+    }
     res = await runtime.prompt(o.prompt);
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
+  } finally {
+    off();
+    process.off('SIGINT', onSigint);
   }
-  off();
   const ok = res?.status === 'done';
-  const code = ok ? 0 : res?.status === 'infra_error' || !res ? 2 : 1;
+  const code = interrupted ? 130 : ok ? 0 : res?.status === 'infra_error' || !res ? 2 : 1;
   const result = {
+    schema: SCHEMA_VERSION,
     type: 'result',
     subtype: ok ? 'success' : 'error',
     is_error: !ok,
@@ -71,11 +91,14 @@ export async function runPrint(o: PrintOptions): Promise<number> {
     duration_ms: Date.now() - started,
     num_turns: runtime.state().turns,
   };
-  if (o.format === 'text') {
-    if (res) o.out(`${res.summary}\n`);
-    else o.err(`${error || 'No answer.'}\n`);
-  } else line(result);
-  await runtime.endSession('prompt_input_exit');
-  await mcp?.close();
+  try {
+    if (o.format === 'text') {
+      if (res) o.out(`${res.summary}\n`);
+      else o.err(`${error || 'No answer.'}\n`);
+    } else line(result);
+  } finally {
+    await runtime.endSession('prompt_input_exit');
+    await mcp?.close();
+  }
   return code;
 }

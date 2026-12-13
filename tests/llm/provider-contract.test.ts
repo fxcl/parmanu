@@ -63,6 +63,46 @@ describe('provider contract', () => {
     }
   });
 
+  test('402 says the provider wants payment or quota, never the body', async () => {
+    for (const [name, c] of clients()) {
+      queue.length = 0;
+      queue.push({ status: 402, body: { error: { message: 'insufficient balance: 0' } } });
+      const e = await c.chat({ messages: [{ role: 'user', content: 'x' }] }).then(
+        () => null,
+        (e: Error) => e,
+      );
+      expect(e, name).toBeInstanceOf(InfraError);
+      expect(e, name).not.toBeInstanceOf(ContextOverflowError);
+      expect(e!.message, name).toContain('HTTP 402');
+      expect(e!.message, name).toContain('payment or quota');
+      expect(e!.message, name).not.toContain('insufficient balance');
+      expect(e!.message, name).not.toContain('sk-test');
+    }
+  });
+
+  test('a refused loopback connection is tried three times at most, however many retries are configured', async () => {
+    let calls = 0;
+    const refused = (async () => {
+      calls++;
+      throw Object.assign(new Error('connect failed'), { code: 'ConnectionRefused' });
+    }) as unknown as typeof fetch;
+    const base = `http://127.0.0.1:${server.port}/v1`;
+    const tries: Array<[string, LLM]> = [
+      ['openai', new OpenAIClient({ baseUrl: base, apiKey: 'sk-test', profile: profileFor('fake-model'), retries: 5, backoffMs: 1, fetchFn: refused })],
+      ['anthropic', new AnthropicClient({ baseUrl: base, apiKey: 'sk-test', model: 'claude-test', maxOutput: 4096, retries: 5, backoffMs: 1, fetchFn: refused })],
+    ];
+    for (const [name, c] of tries) {
+      calls = 0;
+      const e = await c.chat({ messages: [{ role: 'user', content: 'x' }] }).then(
+        () => null,
+        (e: Error) => e,
+      );
+      expect(e, name).toBeInstanceOf(InfraError);
+      expect(calls, name).toBe(3);
+      expect(e!.message, name).toContain('after 3 attempts');
+    }
+  });
+
   test('429 is retried once and a success after it resolves with the reply', async () => {
     for (const [name, c] of clients()) {
       queue.length = 0;

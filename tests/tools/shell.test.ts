@@ -19,8 +19,45 @@ test('runShell times out', async () => {
 });
 
 test('cleanEnv drops parmanu secrets', () => {
-  const env = cleanEnv({ PATH: '/bin', ANU_API_KEY: 'k', ANU_LLAMAFORGE_CONFIG: '/c.json' });
+  const env = cleanEnv({ PATH: '/bin', ANU_API_KEY: 'k', ANU_LLAMAFORGE_CONFIG: '/c.json', ANU_EMBED_KEY: 'e' });
   expect(env).toEqual({ PATH: '/bin' });
+});
+
+test('cleanEnv scrubs names and globs listed in ANU_SHELL_SCRUB, keeping the rest', () => {
+  const env = cleanEnv({
+    PATH: '/bin',
+    MY_SECRET: 's',
+    GITHUB_TOKEN: 't',
+    AWS_PROFILE: 'dev',
+    ANU_SHELL_SCRUB: 'MY_SECRET, *_TOKEN',
+  });
+  expect(env.PATH).toBe('/bin');
+  expect(env.AWS_PROFILE).toBe('dev');
+  expect(env.MY_SECRET).toBeUndefined();
+  expect(env.GITHUB_TOKEN).toBeUndefined();
+});
+
+test('bash tool honours a model-set timeout_s and clamps it in the ledger', async () => {
+  const root = makeRepo({});
+  const ctx = makeCtx(root);
+  const slow = await bashTool.run({ cmd: 'sleep 5', timeout_s: 1 }, ctx);
+  expect(slow).toContain('timed out');
+  const fast = await bashTool.run({ cmd: 'echo hi', timeout_s: 999_999, description: 'Print a greeting' }, ctx);
+  expect(fast).toStartWith('exit code 0');
+  const recs = ctx.ledger.ofType('bash_timeout');
+  expect(recs.length).toBeGreaterThanOrEqual(2);
+  expect(recs[0]!.effective_ms).toBe(1000);
+  expect(recs.at(-1)!.effective_ms).toBeLessThanOrEqual(1_800_000);
+  const props = bashTool.schema.parameters.properties as Record<string, unknown>;
+  expect(Object.keys(props)).toContain('timeout_s');
+  expect(Object.keys(props)).toContain('description');
+});
+
+test('bash tool does not widen a configured shell timeout when the model asks for longer', async () => {
+  const ctx = makeCtx(makeRepo({}), { shellTimeoutMs: 2000 });
+  const out = await bashTool.run({ cmd: 'sleep 5', timeout_s: 999_999 }, ctx);
+  expect(out).toContain('timed out');
+  expect(ctx.ledger.ofType('bash_timeout').at(-1)!.effective_ms).toBe(2000);
 });
 
 test('bash tool reports the exit code', async () => {

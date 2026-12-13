@@ -44,6 +44,22 @@ describe('skills', () => {
     expect(b.warnings).toEqual([]);
   });
 
+  test('disable-model-invocation hides a skill from the model but keeps it for the person', async () => {
+    const root = tmp('parmanu-skills-flag-');
+    const parmanuHome = tmp('parmanu-skills-flag-home-');
+    skill(join(root, '.claude', 'skills'), 'review', '---\ndescription: Review a change\n---\nRead the diff.\n');
+    skill(join(root, '.claude', 'skills'), 'secret', '---\nname: secret\ndescription: Person-only cleanup\ndisable-model-invocation: true\n---\nPerson-only body.\n');
+    const { skills } = discoverSkills({ env: { ANU_HOME: parmanuHome }, root, trusted: true, includeGlobal: false, home: root });
+    expect(skills.find((k) => k.name === 'secret')?.disableModelInvocation).toBe(true);
+    expect(skillsSection(skills)).not.toContain('secret');
+    expect(skillsSection(skills)).toContain('- review: Review a change');
+    const tool = skillToolFor(skills);
+    await expect(tool.run({ name: 'secret' }, {} as ToolContext)).rejects.toThrow('unknown skill: secret');
+    expect(await tool.run({ name: 'review' }, {} as ToolContext)).toBe('Read the diff.');
+    // The person's slash command still reaches it.
+    expect(skillMessage(skills.find((k) => k.name === 'secret')!, '')).toContain('Person-only body.');
+  });
+
   test('the section, the tool and the message', async () => {
     const s = setup();
     const { skills } = discoverSkills({ env: s.env, root: s.root, trusted: true, includeGlobal: false, home: s.home });

@@ -35,14 +35,24 @@ text exactly as it was written.
 The result object:
 
 ```json
-{"type":"result","subtype":"success","is_error":false,"result":"the answer","status":"done","verified":false,
+{"schema":1,"type":"result","subtype":"success","is_error":false,"result":"the answer","status":"done","verified":false,
  "session_id":"20261201T101500-ab12","duration_ms":4210,"num_turns":1}
 ```
 
-stream-json starts with `{"type":"system","subtype":"init","session_id":…,"model":…,"cwd":…,"mcp_servers":[…],
+stream-json starts with `{"schema":1,"type":"system","subtype":"init","session_id":…,"model":…,"cwd":…,"mcp_servers":[…],
 "permission_mode":…,"version":…}`. Each event follows as `{"type":"user"|"assistant"|"ledger"|"todos"|"agent"|"note"|…}`,
-and the result line comes last. The exit code is 0 when the turn is done, 2 for an infrastructure error (the model
-could not be reached) and 1 otherwise. Warnings go to stderr.
+and the result line comes last. The exit codes are:
+
+| Code | Meaning |
+|---|---|
+| 0 | the turn is done |
+| 1 | the turn ended without succeeding (stopped, failed or unverified) |
+| 2 | an infrastructure error (the model server could not be reached or rejected the request) |
+| 130 | the person interrupted with Ctrl-C |
+
+The `schema` field versions this output: `1` is the first version. New fields may appear at any time without
+bumping it — read fields you know and ignore the rest. The version bumps only when a field's meaning changes or
+one is removed, and the bump is noted here with the release that changed it. Warnings go to stderr.
 
 ## --mode rpc: a session over JSON lines
 
@@ -73,6 +83,19 @@ When the session needs a person it sends `{"type":"ask","id":"q1","kind":…}` a
 | `plan` | `plan`, `back` | `{"go":"<mode>"}` or `{"keep":"feedback"}` |
 | `ask` | `trigger: {summary, options, default}` | the answer's text |
 | `destructive` | `cmd` | `true` or `false` |
+
+## ACP: an agent for your editor
+
+`anu acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com) (v1) as JSON-RPC lines over
+stdio, so ACP-compatible editors (Zed, JetBrains and others) can drive a parmanu session. It answers
+`initialize`, `session/new`, `session/load`, `session/prompt` (streaming `session/update` notifications for
+text, reasoning and tool calls), `session/cancel` and `session/set_mode`. A session id is a parmanu run id;
+`session/load` replays the stored conversation without executing anything.
+
+Permissions stay parmanu's: its modes and rules decide each tool call first, and only an "ask" verdict becomes
+a `session/request_permission` to the editor. An editor that cannot answer (or does not answer) gets a refusal,
+never a silent allow. MCP servers passed to `session/new` live only in that session and may not shadow a
+configured server of the same name. Plan approval is not part of this first ACP surface.
 
 ## The SDK
 

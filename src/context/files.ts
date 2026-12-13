@@ -13,6 +13,8 @@ export interface SkillRef {
   name: string;
   description: string;
   path: string;
+  /** `disable-model-invocation: true`: the person can still invoke it by name; the model is never told about it. */
+  disableModelInvocation?: boolean;
 }
 
 const RULE_NAMES = ['AGENTS.md', 'CLAUDE.md', 'AGENTS.local.md', 'CLAUDE.local.md'];
@@ -68,7 +70,7 @@ export function loadSkills(root: string, home = homedir(), includeGlobal = true)
       const path = join(d, f);
       const { data } = parseFrontmatter(readFileSync(path, 'utf8'));
       const name = data.name || f.split(/[\\/]/)[0];
-      if (!out.has(name)) out.set(name, { name, description: data.description ?? '', path });
+      if (!out.has(name)) out.set(name, { name, description: data.description ?? '', path, disableModelInvocation: (data['disable-model-invocation'] ?? '').toLowerCase() === 'true' });
     }
   }
   return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));

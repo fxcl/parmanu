@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { authPath, readAuth, removeKey, resolveKeyValue, setKey } from '../../src/models/auth';
@@ -17,6 +17,14 @@ describe('auth.json', () => {
     expect(removeKey(e, 'openai')).toBe(true);
     expect(removeKey(e, 'openai')).toBe(false);
     expect(Object.keys(readAuth(e))).toEqual(['groq']);
+  });
+
+  test('writing a key tightens an existing open settings home to owner-only', () => {
+    if (process.platform === 'win32') return;
+    const e = env();
+    chmodSync(e.ANU_HOME!, 0o755);
+    setKey(e, 'openai', 'sk-test-123');
+    expect(statSync(e.ANU_HOME!).mode & 0o777).toBe(0o700);
   });
 
   test('a broken auth.json is an error that names the file, not a crash later', () => {

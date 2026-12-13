@@ -46,6 +46,8 @@ anu config            # the settings in effect, and the files they came from
 | `ANU_THINK` | thinking budgets `deep,routine`, default `4096,384` |
 | `ANU_EXEC` | prefix for shell commands, e.g. `docker exec -w /testbed box` |
 | `ANU_SHELL` | the shell commands run in; on Windows parmanu needs Git Bash on PATH, or this pointing at a bash |
+| `ANU_SHELL_SCRUB` | extra environment variable names kept out of the shell commands the model runs, comma-separated; a name may use `*` as a glob, e.g. `MY_SECRET,*_TOKEN`. parmanu's own keys (`ANU_API_KEY`, `ANU_LLAMAFORGE_CONFIG`, `ANU_EMBED_KEY`) are always kept out |
+| `ANU_RETRY_WAIT_MS` | total time (ms) spent waiting between retries of one model request, across both provider clients; default `120000`. A server's `Retry-After` counts against the same budget |
 | `ANU_SCOPED_MODELS` | the models Ctrl+P cycles, comma-separated (`/scoped-models` in the chat sets it) |
 
 ## The agent's switches
@@ -99,6 +101,7 @@ Finer controls for those switches, for tuning and evals:
 |---|---|
 | `ANU_MCP_TIMEOUT` | ms to connect to an MCP server and list what it has (default `30000`) |
 | `ANU_MCP_TOOL_TIMEOUT` | ms one MCP tool call may take (default `600000`) |
+| `ANU_MCP_LAZY` | `1` offers the model one `mcp` discovery tool (list/describe/call) instead of every MCP tool's schema; an experiment, off unless set |
 
 See [mcp](mcp.md) for the config files.
 
@@ -169,6 +172,15 @@ works when no dialog is open; in `/resume` it renames the session instead.
 A model takes pictures only when its `models.json` entry says so: `"input": ["text", "image"]`. For such a model, **Alt+V** attaches the image on the clipboard (it shows above the box as `[image: clipboard-1.png, 12 KB]`; Ctrl+C clears it with the box), and `@path.png` in a message (also `.jpg`, `.jpeg`, `.gif`, `.webp`) sends that file as a picture while the text keeps the path. Images over 10 MB are refused. Images go with a new message, not with a message that steers a running turn. When the agent starts a fresh pass (looped episodes, a restart) it sends the task again without the pictures.
 
 Reading the clipboard uses PowerShell on Windows, `osascript` on macOS, and `wl-paste` or `xclip` on Linux.
+
+## Model catalog
+
+parmanu ships a trimmed offline snapshot of the models.dev catalog (context window, output limit, reasoning,
+input modalities; about 100 KB). When a model you pick has no `models.json` entry for those fields, the catalog
+fills them in — a value you set in `models.json` always wins, and on your local server the probed window and
+`ANU_CTX` still govern, since the server was started with a context size of its own. Refresh the snapshot
+explicitly with `anu models --sync`, which downloads models.dev and writes `~/.anu/catalog.json`; a failed
+sync keeps the copy you have. Nothing downloads on its own.
 
 ## Keys
 

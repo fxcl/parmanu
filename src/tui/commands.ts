@@ -134,7 +134,7 @@ export interface CommandHost {
   /** /hooks: one line per hook command and per extension. */
   hooksInfo?(): string[];
   /** /mcp: the chat's MCP servers. */
-  mcp?: Pick<McpManager, 'servers' | 'describe' | 'reconnect' | 'tools'>;
+  mcp?: Pick<McpManager, 'servers' | 'describe' | 'reconnect' | 'allTools'>;
 }
 
 /** The model ids the server offers (OpenAI GET /models), with a 5 s timeout. */
@@ -682,7 +682,7 @@ const COMMAND_FNS: Record<string, (arg: string, h: CommandHost) => Promise<void>
     if (sub === 'tools') {
       const prefix = name ? `mcp__${name}__` : 'mcp__';
       const lines = h.mcp
-        .tools()
+        .allTools()
         .filter((t) => t.schema.name.startsWith(prefix))
         .map((t) => `  ${t.schema.name}${t.readOnly ? ' (read-only)' : ''}  ${t.schema.description}`);
       return h.note(lines.length ? lines.join('\n') : `No tools${name ? ` from ${name}` : ''}.`);

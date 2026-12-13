@@ -9,6 +9,7 @@ Every command and flag of `anu` (and `parmanu`, the same program). `anu --help` 
 | `parmanu ["<first message>"]` | the chat, in a terminal (`anu` starts it too) |
 | `anu -p "<task>"` | one headless agent run with your settings, then exit |
 | `anu --mode rpc` | a chat session driven by JSON lines on stdin and stdout |
+| `anu acp` | an Agent Client Protocol (ACP) agent over stdio, for editors like Zed |
 | `anu run [options] "<task>"` | one agent run on a task; `--agent` for the append-only conversation |
 | `anu resume [run-id]` | continue an interrupted `--agent` run (the latest by default) |
 | `anu ledger [run-id]` | what a run did, step by step |
@@ -24,6 +25,8 @@ Every command and flag of `anu` (and `parmanu`, the same program). `anu --help` 
 | `anu learn [show \| approve <name> \| reject <name>]` | skills learned from past sessions' ledgers, for you to approve |
 | `anu export <id\|dir> [--html \| --jsonl] [-o <file>]` | save a session as a web page or a JSONL export |
 | `anu import <file>` | import a JSONL export into this repo |
+| `anu gc [--days <n>] [--dry-run \| --yes]` | recycle sessions untouched for at least n days (default 30); dry run unless --yes |
+| `anu models --sync` | refresh the offline model catalog from models.dev into ~/.anu/catalog.json |
 | `anu libindex <command>` | index the libraries a project uses, so the model looks up real APIs (see `anu libindex --help`) |
 | `anu eval <command>` | run the benchmarks (see the eval docs) |
 
@@ -86,6 +89,10 @@ Every command and flag of `anu` (and `parmanu`, the same program). `anu --help` 
 | Flag | What it does |
 |---|---|
 | `--list-models` | list the models you can pick (the server's, models.json's, the providers'), filtered by an optional query |
+| `--sync` | with `anu models`, refresh the offline model catalog from models.dev (never automatic) |
+| `--days <n>` | with `anu gc`, only sessions untouched for at least this many days (default 30) |
+| `--dry-run` | with `anu gc`, only report what would be recycled (the default) |
+| `--yes` | with `anu gc`, move the old sessions to the recycle bin |
 | `--html` | with `anu export`, write a web page |
 | `--jsonl` | with `anu export`, write a JSONL export |
 | `-o, --output <file>` | with `anu export`, the file to write |

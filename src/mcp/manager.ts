@@ -21,6 +21,11 @@ export interface McpManagerOptions {
   toolTimeoutMs: number;
   /** Tests connect to in-process servers here. */
   connect?(cfg: McpServerConfig): Transport;
+  /**
+   * Experiment (ANU_MCP_LAZY=1): offer one `mcp` discovery tool instead of every server tool's schema, so a
+   * large MCP server costs one line until the model asks. Off by default until an eval A/B says otherwise.
+   */
+  lazy?: boolean;
 }
 
 /** Tool names models accept: letters, digits, _ and -, at most 64 characters. */
@@ -108,25 +113,95 @@ export class McpManager {
     return [...this.states.values()];
   }
 
-  /** The connected servers' tools, as parmanu tools. A tool that says it only reads (readOnlyHint) is read-only. */
+  /** The tools offered to the model: every server tool as its own schema, or (lazy) one discovery tool. */
   tools(): Tool[] {
+    return this.o.lazy ? this.lazyTools() : this.allTools();
+  }
+
+  /**
+   * The model-facing name and read-only flag a lazy `call` would act on. The permission layer decides on
+   * these, so a rule written against `mcp__server__tool` governs lazy calls exactly as direct ones.
+   */
+  callTarget(server: unknown, tool: unknown): { name: string; readOnly: boolean } | undefined {
+    if (typeof server !== 'string' || typeof tool !== 'string') return undefined;
+    const st = this.states.get(server);
+    const t = st?.tools.find((x) => x.name === tool);
+    if (!st || !t || st.status !== 'connected') return undefined;
+    return { name: mcpToolName(st.name, t.name), readOnly: t.annotations?.readOnlyHint === true };
+  }
+
+  /** Every connected server's tool as its own parmanu tool. A tool that says it only reads is read-only. */
+  allTools(): Tool[] {
     const out: Tool[] = [];
     for (const st of this.states.values()) {
       if (st.status !== 'connected') continue;
-      for (const t of st.tools) {
-        const name = mcpToolName(st.name, t.name);
-        out.push({
-          schema: {
-            name,
-            description: `${t.description ?? t.annotations?.title ?? t.name} (MCP server ${st.name})`,
-            parameters: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} },
-          },
-          readOnly: t.annotations?.readOnlyHint === true,
-          run: (args) => this.callTool(st.name, t.name, args),
-        });
-      }
+      for (const t of st.tools) out.push(this.toolOf(st, t));
     }
     return out;
+  }
+
+  private toolOf(st: McpServerState, t: McpTool): Tool {
+    return {
+      schema: {
+        name: mcpToolName(st.name, t.name),
+        description: `${t.description ?? t.annotations?.title ?? t.name} (MCP server ${st.name})`,
+        parameters: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} },
+      },
+      readOnly: t.annotations?.readOnlyHint === true,
+      run: (args) => this.callTool(st.name, t.name, args),
+    };
+  }
+
+  /**
+   * The lazy experiment's single discovery tool: list names without schemas, describe one tool to get its
+   * schema, call it. Not read-only as a whole: a call may do anything the underlying tool does.
+   */
+  lazyTools(): Tool[] {
+    const connected = [...this.states.values()].filter((st) => st.status === 'connected' && st.tools.length);
+    if (!connected.length) return [];
+    const find = (server: unknown, tool: unknown) => {
+      const st = connected.find((s) => s.name === server);
+      const t = st?.tools.find((x) => x.name === tool);
+      if (!st || !t) throw new ToolError(`no such MCP tool: ${String(server)}/${String(tool)}. Call op "list" to see what exists.`);
+      return { st, t };
+    };
+    return [
+      {
+        readOnly: false,
+        schema: {
+          name: 'mcp',
+          description:
+            'MCP servers are connected but their tools are not listed individually. op "list" shows each server and its tool names with one-line descriptions; op "describe" with server and tool returns that tool\'s parameters as JSON; op "call" with server, tool and args (an object) runs it. Describe a tool before calling it.',
+          parameters: {
+            type: 'object',
+            properties: {
+              op: { type: 'string', enum: ['list', 'describe', 'call'], description: 'what to do' },
+              server: { type: 'string', description: 'the MCP server name (from op list)' },
+              tool: { type: 'string', description: 'the tool name on that server' },
+              args: { type: 'object', description: 'the tool arguments, for op call' },
+            },
+            required: ['op'],
+          },
+        },
+        run: async (args) => {
+          const op = String(args.op ?? 'list');
+          if (op === 'list') {
+            return connected
+              .map((st) => `${st.name}:\n${st.tools.map((t) => `- ${t.name}: ${t.description ?? t.annotations?.title ?? t.name}`).join('\n')}`)
+              .join('\n');
+          }
+          if (op === 'describe') {
+            const { st, t } = find(args.server, args.tool);
+            return JSON.stringify(this.toolOf(st, t).schema, null, 2);
+          }
+          if (op === 'call') {
+            const { st, t } = find(args.server, args.tool);
+            return this.callTool(st.name, t.name, args.args && typeof args.args === 'object' && !Array.isArray(args.args) ? (args.args as Record<string, unknown>) : {});
+          }
+          throw new ToolError(`op must be "list", "describe" or "call", not "${op}".`);
+        },
+      },
+    ];
   }
 
   private client(server: string): McpClient {

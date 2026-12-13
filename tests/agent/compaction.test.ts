@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { type AgentDeps } from '../../src/agent/agent';
 import { HeadlessAsker } from '../../src/ask/asker';
-import { compact } from '../../src/agent/compaction';
+import { compact, maybeCompact } from '../../src/agent/compaction';
+import { harnessFacts } from '../../src/agent/facts';
 import { snapshotBaseline } from '../../src/git/git';
 import { Ledger } from '../../src/ledger/ledger';
 import { ContextOverflowError } from '../../src/llm/client';
@@ -10,7 +11,7 @@ import { profileFor } from '../../src/llm/profiles';
 import type { ChatRequest, ChatResult, LLM, Message } from '../../src/llm/types';
 import { Session, estimate } from '../../src/agent/session';
 import { newState } from '../../src/agent/state';
-import { estimateTotalTokens } from '../../src/agent/request';
+import { estimateTotalTokens, estimateTurnRequest } from '../../src/agent/request';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 
 const MARK = '# Handover note from earlier in this run\n';
@@ -37,7 +38,7 @@ const tokens = (ms: Message[]) => ms.reduce((n, m) => n + estimate(m), 0);
 const NEW_NOTE: ChatResult = { content: '## Task status\nnew note\n## Next steps\nEdit math.js.', toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
 
 /** One compaction of a conversation built by hand; `ask` is the request for the note. */
-async function compactOnce(window: number, messages: Message[], reply: () => Promise<ChatResult>) {
+async function compactOnce(window: number, messages: Message[], reply: () => Promise<ChatResult>, reason: 'manual' | 'soft' | 'hard' = 'manual') {
   const root = makeRepo(fixtureFiles('js-add'));
   const dir = join(root, '.anu', 'runs', 'r1');
   const asks: ChatRequest[] = [];
@@ -61,8 +62,9 @@ async function compactOnce(window: number, messages: Message[], reply: () => Pro
   const base = snapshotBaseline(root);
   const session = new Session(deps.sessionPath);
   session.start({ task: 'Fix add in math.js', model: deps.profile.model, base, window }, messages);
-  await compact(newState(deps, session, 'Fix add in math.js', base), 'manual');
-  return { ask: asks[0]!, session };
+  const a = newState(deps, session, 'Fix add in math.js', base);
+  await compact(a, reason);
+  return { ask: asks[0]!, session, ledger: deps.ledger, state: a };
 }
 
 describe('compaction', () => {
@@ -117,6 +119,29 @@ describe('compaction', () => {
     expect(ask.messages.at(-1)!.content).not.toContain('QUOTED NOTE');
   });
 
+  test('an automatic compaction whose replacement would not shrink the conversation is skipped and remembered', async () => {
+    const messages = compacted(NOTE, 10);
+    const hugeNote: ChatResult = { content: FACT.repeat(400), toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+    const { session, ledger } = await compactOnce(32_768, messages, async () => hugeNote, 'soft');
+    expect(session.messages).toEqual(messages);
+    expect(session.compactions).toBe(0);
+    expect(ledger.ofType('compact_skipped').length).toBe(1);
+  });
+
+  test('a blocked automatic compaction is retried after the conversation grows materially', async () => {
+    const messages = compacted(NOTE, 10);
+    const hugeNote: ChatResult = { content: FACT.repeat(400), toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+    const { session, ledger, state } = await compactOnce(32_768, messages, async () => hugeNote, 'soft');
+    expect(state.compactBlocked).toBe(true);
+    expect(ledger.ofType('compact_skipped').length).toBe(1);
+    session.messages.push({ role: 'user', content: 'x'.repeat(120_000) });
+    await maybeCompact(state, 'soft', estimateTurnRequest(state, {}));
+    // The second attempt pays for a summary again; with the grown conversation it now shrinks and lands.
+    expect(ledger.ofType('compact_skipped').length).toBe(1);
+    expect(session.compactions).toBe(1);
+    expect(state.compactBlocked).toBe(false);
+  });
+
   test('a previous note too long to carry whole is cut in the middle, so its next steps stay', async () => {
     const long = `## Task status\nadd() subtracts.\n## What I learned\n${FACT.repeat(200)}## Next steps\nEdit math.js line 2.`;
     const { ask } = await compactOnce(32_768, compacted(long, 10), async () => NEW_NOTE);
@@ -125,6 +150,74 @@ describe('compaction', () => {
     expect(text.endsWith('## Next steps\nEdit math.js line 2.')).toBe(true);
     expect(text).toContain('was cut here');
     const carried = text.slice(text.indexOf('drop what is done:\n\n') + 'drop what is done:\n\n'.length);
-    expect(carried.length).toBeLessThan(4200);
+    expect(carried.length).toBeLessThan(8200);
+  });
+
+  test('several complete turns are kept verbatim after the note, not only the last one', async () => {
+    const msgs: Message[] = [
+      sys,
+      { role: 'user', content: 'Fix add in math.js' },
+      asst('1'),
+      tool('1', 'first-result'),
+      asst('2'),
+      tool('2', 'second-result'),
+      asst('3'),
+      tool('3', 'third-result'),
+    ];
+    const { session } = await compactOnce(32_768, msgs, async () => NEW_NOTE);
+    const kept = session.messages.map((m) => m.content);
+    expect(kept).toContain('first-result');
+    expect(kept).toContain('second-result');
+    expect(kept).toContain('third-result');
+  });
+
+  test('a dangling reply at the end is not kept verbatim', async () => {
+    const msgs: Message[] = [
+      sys,
+      { role: 'user', content: 'Fix add in math.js' },
+      asst('1'),
+      tool('1', 'first-result'),
+      asst('2'),
+    ];
+    const { session } = await compactOnce(32_768, msgs, async () => NEW_NOTE);
+    expect(session.messages.map((m) => m.content)).not.toContain('first-result');
+    expect(session.messages).toHaveLength(2);
+  });
+
+  test('a summary reply that tries to call a tool is rejected and the previous note is carried instead', async () => {
+    const { session, ledger } = await compactOnce(32_768, compacted(NOTE, 10), async () => ({
+      content: 'partial note',
+      toolCalls: [{ id: 'x', name: 'read', args: { path: 'a' } }],
+      parseFailures: 0,
+      usage: { prompt: 0, completion: 5 },
+    }));
+    const text = session.messages[1]!.content;
+    expect(text).toContain(NOTE);
+    expect(text).not.toContain('partial note');
+    expect(ledger.ofType('compact_failed').length).toBe(1);
+  });
+
+  test('harness facts list files read in this run, most recent last and capped', async () => {
+    const { state, ledger } = await compactOnce(32_768, compacted(NOTE, 10), async () => NEW_NOTE);
+    for (let i = 0; i < 10; i++) {
+      ledger.append('tool_call', { name: 'read', path: `f${i}.ts`, args: { path: `f${i}.ts` }, ok: i !== 3 });
+    }
+    ledger.append('tool_call', { name: 'read', path: 'f9.ts', args: { path: 'f9.ts' }, ok: true });
+    const facts = harnessFacts(state);
+    expect(facts).toContain('- Files read: f1.ts, f2.ts, f4.ts, f5.ts, f6.ts, f7.ts, f8.ts, f9.ts');
+    expect(facts).not.toContain('f0.ts');
+    expect(facts).not.toContain('f3.ts');
+  });
+
+  test('the note budget grows with the window instead of stopping at a fixed size', async () => {
+    const { ask } = await compactOnce(200_000, compacted(NOTE, 10), async () => NEW_NOTE);
+    expect(ask.maxTokens).toBe(8000);
+  });
+
+  test('when part of the conversation is covered only by the note, the head says so and names the transcript', async () => {
+    const { session } = await compactOnce(6000, compacted(LONG_NOTE, 30_000), async () => NEW_NOTE);
+    const text = session.messages[1]!.content;
+    expect(text).toContain('covered only by the handover note above');
+    expect(text).toContain('.anu/runs/r1/session.jsonl');
   });
 });

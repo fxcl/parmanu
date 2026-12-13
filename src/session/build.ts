@@ -7,7 +7,7 @@ import { Hooks } from '../ext/hooks';
 import { discoverExtensions, ExtHost } from '../ext/host';
 import type { Profile } from '../llm/profiles';
 import type { LLM } from '../llm/types';
-import { readMcpConfig } from '../mcp/config';
+import { readMcpConfig, type McpServerConfig } from '../mcp/config';
 import { McpManager } from '../mcp/manager';
 import { isTrusted, loadRegistry, type Registry } from '../models/registry';
 import type { Level } from '../models/thinking';
@@ -42,6 +42,8 @@ export interface SessionSetup {
   mcpConfig?: string[];
   /** --strict-mcp-config: only the --mcp-config files. */
   strictMcp?: boolean;
+  /** ACP session servers: in-memory for this session only; a name already configured is an error, never a shadow. */
+  extraMcpServers?: McpServerConfig[];
   /** --no-hooks: run no hook commands. */
   noHooks?: boolean;
   /** --permission-mode: the mode the chat opens in (else the settings' defaultMode, else auto). */
@@ -137,12 +139,18 @@ export async function buildSession(o: SessionSetup, asker: Asker, reserved: stri
     env: o.env,
   });
   extWarnings.push(...mcpCfg.warnings);
+  const extraMcp = o.extraMcpServers ?? [];
+  for (const s of extraMcp) {
+    if (mcpCfg.servers.some((x) => x.name === s.name)) throw new Error(`MCP server "${s.name}" is already configured; a session server may not shadow it`);
+  }
+  const mcpServers = [...mcpCfg.servers, ...extraMcp];
   const ms = (v: string | undefined, d: number) => (v && Number(v) > 0 ? Number(v) : d);
-  const mcp = mcpCfg.servers.length
-    ? new McpManager(mcpCfg.servers, {
+  const mcp = mcpServers.length
+    ? new McpManager(mcpServers, {
         root: o.root,
         timeoutMs: ms(o.env.ANU_MCP_TIMEOUT, 30_000),
         toolTimeoutMs: ms(o.env.ANU_MCP_TOOL_TIMEOUT, 600_000),
+        lazy: o.env.ANU_MCP_LAZY === '1',
       })
     : undefined;
   const runtime = new ChatRuntime({

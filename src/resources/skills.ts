@@ -10,7 +10,12 @@ export interface Skill {
   description: string;
   path: string;
   body: string;
+  /** `disable-model-invocation: true`: kept for `/skill:name`, hidden from the model and the skill tool. */
+  disableModelInvocation?: boolean;
 }
+
+/** The skills the model may see and invoke; the rest stay reachable only from the person's slash command. */
+export const modelSkills = (skills: Skill[]): Skill[] => skills.filter((s) => !s.disableModelInvocation);
 
 export interface DiscoverOpts {
   env: Env;
@@ -56,19 +61,20 @@ export function discoverSkills(o: DiscoverOpts): { skills: Skill[]; warnings: st
         warnings.push(`Skipped skill ${path}: it has no description in its frontmatter.`);
         continue;
       }
-      if (!out.has(name)) out.set(name, { name, description: data.description, path, body: body.trim() });
+      if (!out.has(name)) out.set(name, { name, description: data.description, path, body: body.trim(), disableModelInvocation: (data['disable-model-invocation'] ?? '').toLowerCase() === 'true' });
     }
   }
   return { skills: [...out.values()].sort((a, b) => a.name.localeCompare(b.name)), warnings };
 }
 
-/** The part of the system prompt that lists the skills; empty when there are none. */
+/** The part of the system prompt that lists the skills; empty when there are none the model may invoke. */
 export function skillsSection(skills: Skill[]): string {
-  if (!skills.length) return '';
+  const visible = modelSkills(skills);
+  if (!visible.length) return '';
   return [
     '# Skills',
     'A skill is a set of instructions for one kind of task. When the task matches a skill below, call the skill tool with its name first and follow what it returns.',
-    ...skills.map((s) => `- ${s.name}: ${s.description}`),
+    ...visible.map((s) => `- ${s.name}: ${s.description}`),
   ].join('\n');
 }
 
@@ -82,8 +88,9 @@ export function skillToolFor(skills: Skill[]): Tool {
       parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
     },
     async run(args) {
-      const s = skills.find((k) => k.name === args.name);
-      if (!s) throw new ToolError(`unknown skill: ${String(args.name)}. Skills: ${skills.map((k) => k.name).join(', ')}`);
+      const visible = modelSkills(skills);
+      const s = visible.find((k) => k.name === args.name);
+      if (!s) throw new ToolError(`unknown skill: ${String(args.name)}. Skills: ${visible.map((k) => k.name).join(', ')}`);
       return s.body;
     },
   };

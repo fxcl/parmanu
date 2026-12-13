@@ -6,11 +6,30 @@ export interface ShellResult {
   timedOut: boolean;
 }
 
-const SECRET_VARS = new Set(['ANU_API_KEY', 'ANU_LLAMAFORGE_CONFIG']);
+const SECRET_VARS = new Set(['ANU_API_KEY', 'ANU_LLAMAFORGE_CONFIG', 'ANU_EMBED_KEY']);
+
+/**
+ * ANU_SHELL_SCRUB: extra variable names to keep out of shell commands, comma-separated; a token may use `*`
+ * as a glob (for example `*_TOKEN`). The harness's own keys above are always scrubbed, whatever it lists.
+ */
+export function scrubPatterns(env: Record<string, string | undefined> = process.env): RegExp[] {
+  const out: RegExp[] = [...SECRET_VARS].map((k) => new RegExp(`^${k}$`));
+  for (const raw of (env.ANU_SHELL_SCRUB ?? '').split(',')) {
+    const token = raw.trim();
+    if (!token) continue;
+    const body = token
+      .split('*')
+      .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('.*');
+    out.push(new RegExp(`^${body}$`));
+  }
+  return out;
+}
 
 export function cleanEnv(env: Record<string, string | undefined> = process.env): Record<string, string> {
+  const scrub = scrubPatterns(env);
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(env)) if (v !== undefined && !SECRET_VARS.has(k)) out[k] = v;
+  for (const [k, v] of Object.entries(env)) if (v !== undefined && !scrub.some((re) => re.test(k))) out[k] = v;
   return out;
 }
 

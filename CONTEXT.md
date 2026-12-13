@@ -30,8 +30,11 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
 - **Harness context**: request-only state (turn, time left, check, green checkpoint, last edit status and touched files, open todos) appended after the stored
   prefix. It is rebuilt each turn and never written into the session, so it cannot accumulate or invalidate the cache.
 - **Compaction**: the conversation summarized into a handover note; the note travels in the head message under
-  `# Handover note from earlier in this run`, and the next compaction carries the previous note forward. A recovery
-  pass starts a fresh head without a note, so the notes end there.
+  `# Handover note from earlier in this run`, and the next compaction carries the previous note forward. The newest
+  complete turns stay verbatim after the head (a dangling reply never does), and what they do not cover is covered
+  by the note alone, which the head says while naming the session file that keeps the full transcript. A summary
+  reply that calls a tool is rejected for the previous note. A recovery pass starts a fresh head without a note,
+  so the notes end there.
 - **Recovery policies** (small-model guards, parmanu-specific): **thrash** (whole-file rewrites that stop getting
   closer — the closest version comes back, rewrites pause), **looped episodes** (short passes with a loop note),
   **restart-smart** (a fresh start, the stalled attempt kept aside), **design switch** (a fresh-context call names a

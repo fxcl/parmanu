@@ -1,8 +1,8 @@
 import { ContextOverflowError, InfraError } from './client';
-import { isContextOverflow } from './errors';
+import { isContextOverflow, PAYMENT_REQUIRED } from './errors';
 import { uniqueCallIds } from './toolparse';
 import type { Delta } from './stream';
-import { bodyText } from './transport';
+import { bodyText, isConnectionRefused, isLoopbackUrl, retryAfterMs, RetryWaiter, retryWaitBudgetMs } from './transport';
 import type { ChatRequest, ChatResult, LLM, Message, ToolCall } from './types';
 
 export interface AnthropicOptions {
@@ -16,6 +16,8 @@ export interface AnthropicOptions {
   timeoutMs?: number;
   retries?: number;
   backoffMs?: number;
+  /** Ceiling on total waiting between this request's retries; ANU_RETRY_WAIT_MS when unset. */
+  retryWaitMs?: number;
   fetchFn?: typeof fetch;
 }
 
@@ -118,11 +120,18 @@ export class AnthropicClient implements LLM {
     const url = `${this.o.baseUrl.replace(/\/$/, '')}/messages`;
     const limit = timeoutMs ?? this.o.timeoutMs ?? 600_000;
     let lastErr = '';
-    let wait = 0;
+    const waiter = new RetryWaiter(this.o.retryWaitMs ?? retryWaitBudgetMs());
+    let attempts = 0;
+    // A refused loopback connection means no server was started there; three tries are enough to say so.
+    let localRefused = false;
+    let afterMs: number | null = null;
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (signal?.aborted) break;
-      if (attempt > 0) await Bun.sleep(wait || backoff * attempt);
-      wait = 0;
+      attempts++;
+      if (attempt > 0) {
+        if (!(await waiter.wait(attempt, backoff, afterMs))) break;
+        afterMs = null;
+      }
       try {
         const res = await f(url, {
           method: 'POST',
@@ -145,16 +154,17 @@ export class AnthropicClient implements LLM {
         }
         const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
         if (!retryable) {
-          throw new InfraError(`LLM request rejected: ${lastErr}`);
+          throw new InfraError(`LLM request rejected: ${res.status === 402 ? PAYMENT_REQUIRED : lastErr}`);
         }
-        const ra = Number(res.headers.get('retry-after'));
-        if (Number.isFinite(ra) && ra >= 0 && res.headers.has('retry-after')) wait = Math.min(ra * 1000, 60_000) || 1;
+        afterMs = retryAfterMs(res.headers);
       } catch (e) {
         if (e instanceof InfraError) throw e;
+        if (isConnectionRefused(e) && isLoopbackUrl(this.o.baseUrl)) localRefused = true;
         lastErr = (e as Error).name || 'network error';
       }
+      if (localRefused && attempts >= 3) break;
     }
-    throw new InfraError(`LLM request failed after ${retries + 1} attempts: ${lastErr}`);
+    throw new InfraError(`LLM request failed after ${attempts} attempts: ${lastErr}`);
   }
 
   /** Rebuilds the non-streamed body from the event stream, passing text and thinking to onDelta as they arrive. */

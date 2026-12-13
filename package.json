@@ -15,6 +15,7 @@
     "build": "bun scripts/build.ts",
     "install-cli": "bun scripts/build.ts --install",
     "docs:cli": "bun -e \"await Bun.write('docs/cli.md', (await import('./src/cli-options.ts')).cliReference())\"",
+    "catalog": "bun scripts/catalog.ts",
     "site": "bun site/build.ts",
     "site:serve": "bun site/serve.ts",
     "deploy:site": "bun site/build.ts && bunx wrangler@4 deploy",

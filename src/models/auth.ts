@@ -26,7 +26,14 @@ export function readAuth(env: Env): AuthFile {
 }
 
 function writeAuth(env: Env, a: AuthFile): void {
-  mkdirSync(settingsHome(env), { recursive: true });
+  const home = settingsHome(env);
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  try {
+    // An earlier version may have left the home open to other local accounts; writing credentials tightens it.
+    chmodSync(home, 0o700);
+  } catch {
+    // Windows: see the file chmod below.
+  }
   const p = authPath(env);
   writeFileSync(p, `${JSON.stringify(a, null, 2)}\n`, { mode: 0o600 });
   try {

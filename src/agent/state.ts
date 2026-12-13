@@ -134,6 +134,10 @@ export interface State {
   finishRejected: boolean;
   /** The server turned a prompt away as too long and the conversation was compacted for it. Once a run. */
   overflowed: boolean;
+  /** An automatic compaction would not have shrunk the conversation, so it was skipped until real growth re-arms it. */
+  compactBlocked: boolean;
+  /** Conversation size in tokens when compaction was blocked; automatic compaction retries past it plus real growth. */
+  compactBlockedAt: number;
   ratchet: RatchetEntry[];
   ratchetWarned: boolean;
   deep: boolean;
@@ -235,6 +239,8 @@ export function newState(deps: AgentDeps, session: Session, task: string, base: 
     nudged: false,
     finishRejected: false,
     overflowed: false,
+    compactBlocked: false,
+    compactBlockedAt: 0,
     ratchet: [],
     ratchetWarned: false,
     deep: true,

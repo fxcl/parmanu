@@ -160,6 +160,12 @@ describe('request budget', () => {
     expect(text).not.toContain('Old work');
   });
 
+  test('harness context carries a meter line: context share of the window and elapsed minutes', () => {
+    const a = state();
+    const text = buildTurnRequest(a, { maxTokens: 500 }).request.messages.at(-1)!.content;
+    expect(text).toMatch(/- Context: ~[\d.]+k of ~33k tokens \(\d+%\); elapsed \d+m\./);
+  });
+
   test('request metadata keeps system and tools hashes stable when only harness state changes', () => {
     const a = state();
     const first = buildTurnRequest(a, { maxTokens: 500 }).metadata;

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { lastTurn, Session, shrinkToolResults } from '../../src/agent/session';
+import { recentTail, Session, shrinkToolResults } from '../../src/agent/session';
 import type { Message } from '../../src/llm/types';
 
 const path = () => join(mkdtempSync(join(tmpdir(), 'parmanu-sess-')), 'session.jsonl');
@@ -161,8 +161,11 @@ describe('session', () => {
     expect(out[1]).toBe(ms[1]);
   });
 
-  test('lastTurn is the last tool-calling reply with its results', () => {
-    expect(lastTurn([sys, user, asst('1'), tool('1'), asst('2'), tool('2')])).toEqual([asst('2'), tool('2')]);
-    expect(lastTurn([sys, user, { role: 'assistant', content: 'hi' }])).toEqual([]);
+  test('recentTail keeps the newest complete turns that fit, never the head or a dangling reply', () => {
+    const msgs = [sys, user, asst('1'), tool('1'), asst('2'), tool('2')];
+    expect(recentTail(msgs, 100_000)).toEqual([asst('1'), tool('1'), asst('2'), tool('2')]);
+    expect(recentTail(msgs, 1)).toEqual([]);
+    expect(recentTail([sys, user, { role: 'assistant', content: 'hi' }], 100_000)).toEqual([{ role: 'assistant', content: 'hi' }]);
+    expect(recentTail([sys, user, asst('1'), tool('1'), asst('2')], 100_000)).toEqual([]);
   });
 });

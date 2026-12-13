@@ -130,9 +130,9 @@ async function guarded(a: State): Promise<RunResult> {
       if (e instanceof ContextOverflowError) {
         // Resuming would send the same prompt; only a smaller conversation or a larger window can help.
         const hint = a.overflowed ? 'It still does not fit after compacting' : 'The conversation does not fit the window the server serves';
-        return result(a, 'infra_error', false, `${e.message}. ${hint}: give the server a larger context, or set ANU_CTX to the size it really serves. The session is saved; resume it with: anu resume`);
+        return result(a, 'infra_error', false, `${e.message}. ${hint}: give the server a larger context, or set ANU_CTX to the size it really serves. The session is saved.`);
       }
-      return result(a, 'infra_error', false, `${e.message}. The session is saved; resume it with: anu resume`);
+      return result(a, 'infra_error', false, `${e.message}. The session is saved.`);
     }
     throw e;
   } finally {

@@ -2,6 +2,7 @@
 
 > ✅ 分析范围：`../FreeHand`（Microsoft FreeHand，Python，本体）为主源，`../freehand-pi`（其在 pi SDK 上的 TS 重表达）为参照；对照对象为本仓库的 [`README.md`](README.md:19)、[`CONTEXT.md`](CONTEXT.md:1) 与 `src/` 实际代码。
 > 结论先行：**不要吸收 FreeHand 的核心哲学，要吸收它的外围工程与信号设计。** FreeHand 的极简核心恰好与 parmanu 的定位相反，而它的外围（交互、安全、恢复、模型目录、ACP）有数项低成本高收益、可直接移植的部件。
+> 状态（2026-12-13）：用户已确认按本路线执行；P0 第一批六项已落地（meter 行、bash 的 `timeout_s`/`description`、shell 环境策略、compaction 防护、截断回查确认已有实现、auth 目录收紧）。P1 已实施：P1-2 模型目录（离线快照 + `anu models --sync`，手动值优先、本地窗口仍由探测决定）、P1-1 ACP（`anu acp`，权限走既有规则裁决后再问编辑器）、P1-3（`schema: 1` 与退出码表含 130）、P1-4（重试助手：指数退避带抖动、尊重 Retry-After、等待总时长独立预算、本地拒绝最多三次）、P1-6（两条路径的索引本就一行式，本次补 `disable-model-invocation`）、P1-7（`anu gc` 默认只预演、移入回收站）。P1-5 惰性发现已实现为默认关的实验开关（`ANU_MCP_LAZY=1`），待 polyglot 9B + held-out A/B 通过后才考虑默认开启。P2 尚未实施，仍按第 9 节顺序推进。
 
 ## 1. 根本判断：两个 harness 的定位正好相反
 
