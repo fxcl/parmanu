@@ -313,6 +313,9 @@ describe('OpenAIClient context overflow', () => {
       { status: 400, body: { error: { message: 'your context window has been exceeded' } } },
       { status: 400, body: { error: { message: 'context window size exceeded: 9000 tokens requested' } } },
       { status: 500, body: { error: { code: 'context_length_exceeded', message: 'internal failure' } } },
+      { status: 400, body: { error: { message: 'maximum prompt length is 8192 tokens' } } },
+      { status: 400, body: { error: { message: "exceeded the model's context size" } } },
+      { status: 400, body: { error: { message: 'input token count 9999 exceeds the maximum' } } },
       { status: 413, body: {} },
     ]) {
       const seen: Seen[] = [];
@@ -342,6 +345,7 @@ describe('OpenAIClient context overflow', () => {
     for (const limited of [
       { status: 429, body: { error: { code: 'rate_limit_exceeded', message: 'Rate limit reached for requests' } } },
       { status: 503, body: { error: { message: 'too many requests; the context window is full' } } },
+      { status: 503, body: { error: { message: 'throttled: input token count exceeds the maximum for now' } } },
     ]) {
       const seen: Seen[] = [];
       const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('qwen3.5-9b'), backoffMs: 1, fetchFn: fakeFetch([limited, ok({ content: 'later' })], seen) });

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Message } from '../llm/types';
@@ -16,9 +17,12 @@ export type SessionRecord =
   | { k: 'msg'; m: Message }
   | { k: 'rebase'; head: Message[]; keepFrom: number; reason: string; tokensBefore: number }
   | { k: 'truncate'; count: number; reason: string }
-  | { k: 'usage'; prompt: number; count: number; unpersisted?: number }
+  | { k: 'usage'; prompt: number; count: number; unpersisted?: number; prefix?: string; request?: string }
   | { k: 'state'; data: Record<string, unknown> }
   | { k: 'base'; messages: Message[]; reason: string; tokensBefore: number };
+
+/** Short hash of a value's JSON form: the identity a counted prefix or a request's stable parts are checked against. */
+const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
 
 /** About 3.2 characters per token for code and logs; slightly high on purpose, so budgets err on the safe side. */
 export const estimate = (m: Message) =>
@@ -36,6 +40,9 @@ export class Session {
   private measured = 0;
   private measuredCount = 0;
   private unpersisted?: number;
+  /** Fingerprints of the counted prefix and of the request that counted it; a mismatch makes the count stale. */
+  private measuredPrefix?: string;
+  private measuredRequest?: string;
   meta: Extract<SessionRecord, { k: 'meta' }> | null = null;
   state: Record<string, unknown> = {};
   compactions = 0;
@@ -80,6 +87,8 @@ export class Session {
     this.write({ k: 'rebase', head, keepFrom, reason, tokensBefore });
     this.measured = 0;
     this.measuredCount = 0;
+    this.measuredPrefix = undefined;
+    this.measuredRequest = undefined;
     this.messages = [...head, ...keep];
   }
 
@@ -91,6 +100,8 @@ export class Session {
     if (this.measuredCount > count) {
       this.measured = 0;
       this.measuredCount = 0;
+      this.measuredPrefix = undefined;
+      this.measuredRequest = undefined;
     }
   }
 
@@ -99,12 +110,22 @@ export class Session {
    * request added outside the stored messages (tool schemas and current harness state); Session.tokens stays a measure
    * of the conversation, while the request budget accounts for the whole call.
    */
-  observe(promptTokens: number, count: number, unpersistedTokens?: number): void {
+  observe(promptTokens: number, count: number, unpersistedTokens?: number, requestHash?: string): void {
     if (promptTokens <= 0) return;
     this.measured = promptTokens;
     this.unpersisted = unpersistedTokens;
     this.measuredCount = count;
-    this.write({ k: 'usage', prompt: promptTokens, count, ...(unpersistedTokens !== undefined ? { unpersisted: unpersistedTokens } : {}) });
+    // The count describes this exact prefix sent under this exact request shape; if either is edited or
+    // replaced later (a head rewrite, a resumed run on another model or tool set) the count no longer
+    // describes the conversation and tokens() falls back to estimates instead of trusting it.
+    this.measuredPrefix = fingerprint(this.messages.slice(0, count));
+    this.measuredRequest = requestHash;
+    this.write({
+      k: 'usage', prompt: promptTokens, count,
+      ...(unpersistedTokens !== undefined ? { unpersisted: unpersistedTokens } : {}),
+      prefix: this.measuredPrefix,
+      ...(requestHash !== undefined ? { request: requestHash } : {}),
+    });
   }
 
   setState(data: Record<string, unknown>): void {
@@ -113,10 +134,13 @@ export class Session {
   }
 
   /** Prompt tokens the current conversation would take: the server's last count plus an estimate of what was added. */
-  tokens(requestOnly?: RequestOnly): number {
+  tokens(requestOnly?: RequestOnly, requestHash?: string): number {
     // Old usage records include the tools but do not break out their cost. Do not add them twice.
     const extra = (requestOnly?.tools ?? 0) + (requestOnly?.harness ?? 0);
-    const known = this.measuredCount <= this.messages.length ? Math.max(0, this.measured - (this.unpersisted ?? requestOnly?.tools ?? 0)) : 0;
+    const prefixStale = this.measuredPrefix !== undefined && fingerprint(this.messages.slice(0, this.measuredCount)) !== this.measuredPrefix;
+    const requestStale = requestHash !== undefined && this.measuredRequest !== undefined && requestHash !== this.measuredRequest;
+    const known = this.measuredCount <= this.messages.length && !prefixStale && !requestStale
+      ? Math.max(0, this.measured - (this.unpersisted ?? requestOnly?.tools ?? 0)) : 0;
     const from = known ? this.measuredCount : 0;
     let n = known + extra;
     for (let i = from; i < this.messages.length; i++) n += estimate(this.messages[i]);
@@ -141,23 +165,31 @@ export class Session {
         s.messages = [...r.messages];
         s.measured = 0;
         s.measuredCount = 0;
+        s.measuredPrefix = undefined;
+        s.measuredRequest = undefined;
         if (r.k === 'base' && r.reason !== 'start') s.compactions++;
       } else if (r.k === 'msg') s.messages.push(r.m);
       else if (r.k === 'rebase') {
         s.messages = [...r.head, ...s.messages.slice(r.keepFrom)];
         s.measured = 0;
         s.measuredCount = 0;
+        s.measuredPrefix = undefined;
+        s.measuredRequest = undefined;
         s.compactions++;
       } else if (r.k === 'truncate') {
         s.messages = s.messages.slice(0, r.count);
         if (s.measuredCount > r.count) {
           s.measured = 0;
           s.measuredCount = 0;
+          s.measuredPrefix = undefined;
+          s.measuredRequest = undefined;
         }
       } else if (r.k === 'usage') {
         s.measured = r.prompt;
         s.unpersisted = r.unpersisted;
         s.measuredCount = r.count;
+        s.measuredPrefix = r.prefix;
+        s.measuredRequest = r.request;
       } else if (r.k === 'state') s.state = { ...s.state, ...r.data };
     }
     s.dropDangling();
@@ -196,6 +228,11 @@ export function shrinkToolResults(messages: Message[], maxChars: number, keepLas
  * Indexes below `minIndex` (the system message and the task head) are never kept.
  */
 export function recentTail(messages: Message[], maxTokens: number, minIndex = 2): Message[] {
+  return messages.slice(tailStart(messages, maxTokens, minIndex));
+}
+
+/** The index `recentTail` starts at: the newest clean cut whose suffix fits, never inside a tool group. */
+function tailStart(messages: Message[], maxTokens: number, minIndex: number): number {
   const answered = new Set(messages.filter((m) => m.role === 'tool').map((m) => m.toolCallId));
   let danglingBefore = -1;
   // A cut inside an assistant reply's tool group crosses that group; every other cut is clean.
@@ -215,5 +252,43 @@ export function recentTail(messages: Message[], maxTokens: number, minIndex = 2)
     if (tokens > maxTokens) break;
     if (i > danglingBefore && !crosses[i]) start = i;
   }
-  return messages.slice(start);
+  return start;
+}
+
+/**
+ * How a compaction splits the conversation at the retained tail's cut.
+ *
+ * When the cut lands inside a turn that is still in progress, that turn's early messages (`prefix`, from its
+ * user message up to the cut) are reported separately from the older `history` before them: the prefix is what
+ * the next steps act on, so it gets its own summary instead of being paraphrased into the rolling one or, worse,
+ * kept only as the tail's leftovers. `kept` is exactly the suffix starting at `cut`, a legal conversation suffix.
+ */
+export interface PreparedCompaction {
+  /** Index of the first kept message. */
+  cut: number;
+  /** Index of the current turn's user message when the cut splits a turn, else the end of the history range. */
+  turnStart: number;
+  split: boolean;
+  /** Messages from `minIndex` up to the turn start (or the cut), summarized by the rolling summary. */
+  history: Message[];
+  /** The in-progress turn's messages before the cut, summarized separately; empty when not split. */
+  prefix: Message[];
+  /** The verbatim suffix from `cut` on. */
+  kept: Message[];
+}
+
+export function prepareCompaction(messages: Message[], maxTokens: number, minIndex = 2): PreparedCompaction {
+  const cut = tailStart(messages, maxTokens, minIndex);
+  const userAt = (i: number) => i >= minIndex && i < messages.length && messages[i].role === 'user';
+  let turnStart = minIndex;
+  for (let i = minIndex; i < cut; i++) if (userAt(i)) turnStart = i;
+  const split = turnStart < cut && !userAt(cut);
+  return {
+    cut,
+    turnStart,
+    split,
+    history: messages.slice(minIndex, split ? turnStart : cut),
+    prefix: split ? messages.slice(turnStart, cut) : [],
+    kept: messages.slice(cut),
+  };
 }

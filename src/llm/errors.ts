@@ -1,7 +1,7 @@
 // Each server words an over-long prompt its own way; these cover the OpenAI-compatible ones parmanu is used with.
 const OVERFLOW =
-  /context_length_exceeded|exceeded_context_size|maximum context|(context (length|size|window)|exceed)[\s\S]{0,40}(exceed|context (length|size|window))|prompt is too long|prompt too long|input token count[\s\S]*exceeds|reduce the length of the messages|too many (input )?tokens|token limit exceeded/i;
-const RATE_LIMIT = /rate limit|too many requests/i;
+  /context_length_exceeded|exceeded_context_size|maximum context|maximum prompt length|(context (length|size|window)|exceed)[\s\S]{0,40}(exceed|context (length|size|window))|prompt is too long|prompt too long|input token count[\s\S]*exceeds|available context size|model token limit|model'?s context size|reduce the length of the messages|too many (input )?tokens|token limit exceeded/i;
+const RATE_LIMIT = /rate limit|too many requests|throttl/i;
 
 /** HTTP 402 is the provider's standard "payment required"; the body is not quoted, so this is the safe reason. */
 export const PAYMENT_REQUIRED = 'payment or quota is needed for this request (HTTP 402); check the provider account';

@@ -38,7 +38,7 @@ const tokens = (ms: Message[]) => ms.reduce((n, m) => n + estimate(m), 0);
 const NEW_NOTE: ChatResult = { content: '## Task status\nnew note\n## Next steps\nEdit math.js.', toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
 
 /** One compaction of a conversation built by hand; `ask` is the request for the note. */
-async function compactOnce(window: number, messages: Message[], reply: () => Promise<ChatResult>, reason: 'manual' | 'soft' | 'hard' = 'manual') {
+async function compactOnce(window: number, messages: Message[], reply: () => Promise<ChatResult>, reason: 'manual' | 'soft' | 'hard' | 'overflow' = 'manual', expose?: (s: Session) => void) {
   const root = makeRepo(fixtureFiles('js-add'));
   const dir = join(root, '.anu', 'runs', 'r1');
   const asks: ChatRequest[] = [];
@@ -63,8 +63,9 @@ async function compactOnce(window: number, messages: Message[], reply: () => Pro
   const session = new Session(deps.sessionPath);
   session.start({ task: 'Fix add in math.js', model: deps.profile.model, base, window }, messages);
   const a = newState(deps, session, 'Fix add in math.js', base);
+  expose?.(session);
   await compact(a, reason);
-  return { ask: asks[0]!, session, ledger: deps.ledger, state: a };
+  return { ask: asks[0]!, asks, session, ledger: deps.ledger, state: a };
 }
 
 describe('compaction', () => {
@@ -119,27 +120,39 @@ describe('compaction', () => {
     expect(ask.messages.at(-1)!.content).not.toContain('QUOTED NOTE');
   });
 
-  test('an automatic compaction whose replacement would not shrink the conversation is skipped and remembered', async () => {
+  test('an over-long automatic summary is rejected, the conversation kept, and the block remembered', async () => {
     const messages = compacted(NOTE, 10);
     const hugeNote: ChatResult = { content: FACT.repeat(400), toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
-    const { session, ledger } = await compactOnce(32_768, messages, async () => hugeNote, 'soft');
+    const { session, ledger, state } = await compactOnce(32_768, messages, async () => hugeNote, 'soft');
     expect(session.messages).toEqual(messages);
     expect(session.compactions).toBe(0);
-    expect(ledger.ofType('compact_skipped').length).toBe(1);
+    expect(state.compactBlocked).toBe(true);
+    expect(ledger.ofType('compact_failed').filter((r) => r.reason === 'oversize').length).toBe(1);
+    expect(ledger.ofType('compact_skipped').length).toBe(0);
   });
 
   test('a blocked automatic compaction is retried after the conversation grows materially', async () => {
     const messages = compacted(NOTE, 10);
-    const hugeNote: ChatResult = { content: FACT.repeat(400), toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
-    const { session, ledger, state } = await compactOnce(32_768, messages, async () => hugeNote, 'soft');
+    let reply: ChatResult = { content: FACT.repeat(400), toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+    const { session, ledger, state } = await compactOnce(32_768, messages, async () => reply, 'soft');
     expect(state.compactBlocked).toBe(true);
-    expect(ledger.ofType('compact_skipped').length).toBe(1);
+    expect(ledger.ofType('compact_failed').filter((r) => r.reason === 'oversize').length).toBe(1);
+    reply = NEW_NOTE;
     session.messages.push({ role: 'user', content: 'x'.repeat(120_000) });
     await maybeCompact(state, 'soft', estimateTurnRequest(state, {}));
     // The second attempt pays for a summary again; with the grown conversation it now shrinks and lands.
-    expect(ledger.ofType('compact_skipped').length).toBe(1);
     expect(session.compactions).toBe(1);
     expect(state.compactBlocked).toBe(false);
+  });
+
+  test('an automatic compaction whose replacement would not shrink the conversation is skipped and remembered', async () => {
+    const messages = compacted(NOTE, 10);
+    // Under the note cap, so it reaches the shrinking check — and the rebuilt head is still no smaller.
+    const bloatedNote: ChatResult = { content: FACT.repeat(100), toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+    const { session, ledger } = await compactOnce(32_768, messages, async () => bloatedNote, 'soft');
+    expect(session.messages).toEqual(messages);
+    expect(session.compactions).toBe(0);
+    expect(ledger.ofType('compact_skipped').length).toBe(1);
   });
 
   test('a previous note too long to carry whole is cut in the middle, so its next steps stay', async () => {
@@ -184,17 +197,91 @@ describe('compaction', () => {
     expect(session.messages).toHaveLength(2);
   });
 
-  test('a summary reply that tries to call a tool is rejected and the previous note is carried instead', async () => {
-    const { session, ledger } = await compactOnce(32_768, compacted(NOTE, 10), async () => ({
+  test('a summary reply that tries to call a tool is rejected and the conversation is kept as it was', async () => {
+    const messages = compacted(NOTE, 10);
+    const { session, ledger } = await compactOnce(32_768, messages, async () => ({
       content: 'partial note',
       toolCalls: [{ id: 'x', name: 'read', args: { path: 'a' } }],
       parseFailures: 0,
       usage: { prompt: 0, completion: 5 },
     }));
+    // A manual compaction whose note cannot be written discards nothing: the original head, previous note
+    // included, is still exactly the conversation the next step would have continued from.
+    expect(session.messages).toEqual(messages);
+    expect(session.compactions).toBe(0);
+    expect(ledger.ofType('compact_failed').filter((r) => r.reason === 'tool_calls').length).toBe(1);
+    expect(ledger.ofType('compact_start').length).toBe(1);
+  });
+
+  test('an empty summary reply is rejected the same way', async () => {
+    const messages = compacted(NOTE, 10);
+    const { session, ledger } = await compactOnce(32_768, messages, async () => ({
+      content: '   ',
+      toolCalls: [],
+      parseFailures: 0,
+      usage: { prompt: 0, completion: 5 },
+    }));
+    expect(session.messages).toEqual(messages);
+    expect(session.compactions).toBe(0);
+    expect(ledger.ofType('compact_failed').filter((r) => r.reason === 'empty').length).toBe(1);
+  });
+
+  test('an overflow compaction still falls back to the previous note when no summary can be written', async () => {
+    const { session, ledger } = await compactOnce(32_768, compacted(NOTE, 10), async () => ({
+      content: 'partial note',
+      toolCalls: [{ id: 'x', name: 'read', args: { path: 'a' } }],
+      parseFailures: 0,
+      usage: { prompt: 0, completion: 5 },
+    }), 'overflow');
     const text = session.messages[1]!.content;
+    expect(text).toContain('not summarized');
     expect(text).toContain(NOTE);
     expect(text).not.toContain('partial note');
+    expect(session.compactions).toBe(1);
     expect(ledger.ofType('compact_failed').length).toBe(1);
+  });
+
+  test('a cut inside the current turn summarizes the older history and the turn prefix separately', async () => {
+    const msgs: Message[] = [
+      sys,
+      { role: 'user', content: 'Fix add in math.js' },
+      asst('1'),
+      tool('1', 'old-result'),
+      { role: 'user', content: 'current request' },
+      asst('2'),
+      tool('2', 'p'.repeat(5000)),
+      asst('3'),
+      tool('3', 'tail-result'),
+    ];
+    let call = 0;
+    const notes = ['## Task status\nrolling note', '## Original request\ncurrent request, half done'];
+    const { asks, session } = await compactOnce(6000, msgs, async () => {
+      const content = notes[call++]!;
+      return { content, toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+    });
+    expect(asks.length).toBe(2);
+    expect(String(asks[0]!.messages.at(-1)!.content)).toContain('Your context is nearly full');
+    expect(String(asks[1]!.messages.at(-1)!.content)).toContain('Summarize the beginning of the current user task');
+    expect(asks[1]!.messages.some((m) => m.content.includes('current request'))).toBe(true);
+    const text = session.messages[1]!.content;
+    expect(text).toContain('rolling note');
+    expect(text).toContain('## Current task (early messages)');
+    expect(text).toContain('current request, half done');
+    // The retained tail is still verbatim, and the long result the prefix summary read was truncated for it.
+    expect(session.messages.map((m) => m.content)).toContain('tail-result');
+    expect(String(asks[1]!.messages.find((m) => m.role === 'tool')!.content)).toContain('more characters truncated');
+  });
+
+  test('an edit made while the summary request runs wins over the note written about the old text', async () => {
+    const messages = compacted(NOTE, 10);
+    let live: Session | undefined;
+    const { session, ledger } = await compactOnce(32_768, messages, async () => {
+      live!.push({ role: 'user', content: 'typed while summarizing' });
+      return NEW_NOTE;
+    }, 'manual', (s) => { live = s; });
+    expect(session.compactions).toBe(0);
+    expect(session.messages.at(-1)!.content).toBe('typed while summarizing');
+    expect(ledger.ofType('compact_failed').filter((r) => r.reason === 'stale').length).toBe(1);
   });
 
   test('harness facts list files read in this run, most recent last and capped', async () => {

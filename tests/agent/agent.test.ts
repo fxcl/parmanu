@@ -26,6 +26,8 @@ const calls = (...cs: Array<[string, Record<string, unknown>]>): Reply => ({
 class Model implements LLM {
   requests: ChatRequest[] = [];
   compactions = 0;
+  /** Whether the previous request was one half of a compaction, so a split pair counts as one compaction. */
+  private lastWasCompaction = false;
   loopNotes = 0;
   designCalls = 0;
   designReply = 'REJECTED: add subtracts its arguments\nA: add returns the sum a + b of its two arguments\nB: add folds over an argument list';
@@ -36,9 +38,19 @@ class Model implements LLM {
     const base = { content: '', toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
     if (last?.role === 'user' && last.content.startsWith('Your context is nearly full')) {
       this.compactions++;
+      this.lastWasCompaction = true;
       expect(req.think).toBe(false);
       return { ...base, content: '## Task status\nadd() subtracts; fix in math.js line 2.\n## Next steps\nEdit math.js.' };
     }
+    // The second half of a split compaction: answering it is part of the same compaction, not another one,
+    // unless it is the only half asked for, in which case it is the compaction.
+    if (last?.role === 'user' && last.content.startsWith('Summarize the beginning of the current user task')) {
+      if (!this.lastWasCompaction) this.compactions++;
+      this.lastWasCompaction = true;
+      expect(req.think).toBe(false);
+      return { ...base, content: '## Original request\nFix add in math.js.\n## Early progress\nReading notes.txt.\n## Context needed to continue\nEdit math.js line 2.' };
+    }
+    this.lastWasCompaction = false;
     if (last?.role === 'user' && last.content.startsWith('This pass is over')) {
       this.loopNotes++;
       expect(req.think).toBe(false);
@@ -814,7 +826,8 @@ export function mul(a, b) {
     // The server's window is smaller than the one parmanu measured: the request for the note does not fit either.
     const llm: LLM = {
       async chat(req) {
-        if (req.messages.at(-1)!.content.startsWith('Your context is nearly full')) throw new ContextOverflowError("LLM request rejected: the context no longer fits the model's window (HTTP 400)");
+        const lastText = req.messages.at(-1)!.content;
+        if (lastText.startsWith('Your context is nearly full') || lastText.startsWith('Summarize the beginning of the current user task')) throw new ContextOverflowError("LLM request rejected: the context no longer fits the model's window (HTTP 400)");
         return m.chat(req);
       },
     };
@@ -831,9 +844,11 @@ export function mul(a, b) {
     await runAgent(s.deps(m), 'Fix add in math.js');
     const asks = m.requests.filter((r) => r.messages.at(-1)!.content.startsWith('Your context is nearly full'));
     expect(asks.length).toBeGreaterThanOrEqual(2);
-    expect(asks[0]!.messages.at(-1)!.content).not.toContain('previous handover note');
-    expect(asks[1]!.messages.at(-1)!.content).toContain('previous handover note');
-    expect(asks[1]!.messages.at(-1)!.content).toContain('add() subtracts; fix in math.js line 2.');
+    // The first compaction may be a split-only one (no older history yet), so the carried note is first
+    // asserted on whichever rolling request follows a landed compaction, not on a fixed index.
+    const carried = asks.filter((r) => r.messages.at(-1)!.content.includes('previous handover note'));
+    expect(carried.length).toBeGreaterThanOrEqual(1);
+    expect(carried.some((r) => r.messages.at(-1)!.content.includes('add() subtracts; fix in math.js line 2.'))).toBe(true);
   });
 });
 

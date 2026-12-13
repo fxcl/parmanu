@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { recentTail, Session, shrinkToolResults } from '../../src/agent/session';
+import { prepareCompaction, recentTail, Session, shrinkToolResults } from '../../src/agent/session';
 import type { Message } from '../../src/llm/types';
 
 const path = () => join(mkdtempSync(join(tmpdir(), 'parmanu-sess-')), 'session.jsonl');
@@ -152,6 +152,21 @@ describe('session', () => {
     expect(Session.load(p).tokens({ tools: 100, harness: 50 })).toBe(1050);
   });
 
+  test('a measured count stops being trusted when its prefix is edited or its request shape changes', () => {
+    const p = path();
+    const s = new Session(p);
+    s.start(META, [sys, user]);
+    s.observe(1000, 2, undefined, 'request-a');
+    expect(s.tokens(undefined, 'request-a')).toBe(1000);
+    // The fingerprint survives a reload, so a resumed run on the same shape still trusts the count.
+    expect(Session.load(p).tokens(undefined, 'request-a')).toBe(1000);
+    // Another model, prompt or tool set is another request: the old count does not describe it.
+    expect(s.tokens(undefined, 'request-b')).toBeLessThan(1000);
+    // Editing a counted message at the same length still invalidates the count.
+    s.messages[0] = { role: 'system', content: 'XYZ' };
+    expect(s.tokens(undefined, 'request-a')).toBeLessThan(1000);
+  });
+
   test('shrinkToolResults keeps the newest results and the head and tail of old ones', () => {
     const ms = [tool('1', 'A'.repeat(50) + 'B'.repeat(1000) + 'C'.repeat(50)), tool('2', 'D'.repeat(2000))];
     const out = shrinkToolResults(ms, 200, 1);
@@ -159,6 +174,35 @@ describe('session', () => {
     expect(out[0].content.endsWith('C'.repeat(50))).toBe(true);
     expect(out[0].content).toContain('characters cut');
     expect(out[1]).toBe(ms[1]);
+  });
+
+  test('prepareCompaction reports a cut inside a turn as history, prefix and kept tail', () => {
+    const cur: Message = { role: 'user', content: 'current task' };
+    const msgs: Message[] = [
+      sys, user, asst('1'), tool('1', 'old'), cur,
+      asst('2'), tool('2', 'p'.repeat(5000)), asst('3'), tool('3', 'q'.repeat(1200)),
+    ];
+    // Keeping ~1500 tokens ends the tail at the second current-turn reply, inside the current turn.
+    const prepared = prepareCompaction(msgs, 1500);
+    expect(prepared.split).toBe(true);
+    expect(prepared.turnStart).toBe(4);
+    expect(prepared.history).toEqual([asst('1'), tool('1', 'old')]);
+    expect(prepared.prefix).toEqual([cur, asst('2'), tool('2', 'p'.repeat(5000))]);
+    expect(prepared.kept).toEqual([asst('3'), tool('3', 'q'.repeat(1200))]);
+  });
+
+  test('prepareCompaction never cuts between parallel tool calls and their results', () => {
+    const both: Message = {
+      role: 'assistant', content: '',
+      toolCalls: [{ id: '1', name: 'read', args: {} }, { id: '2', name: 'read', args: {} }],
+    };
+    const msgs: Message[] = [sys, user, asst('0'), tool('0', 'old'), both, tool('1', 'r'.repeat(4000)), tool('2', 's'.repeat(4000))];
+    // Whichever clean cut the budget allows, the call and both of its results travel together or not at all.
+    const prepared = prepareCompaction(msgs, 2600);
+    expect(prepared.kept).toContain(both);
+    expect(prepared.kept.indexOf(both)).toBeLessThan(prepared.kept.indexOf(msgs[5]!));
+    expect(prepared.kept.indexOf(both)).toBeLessThan(prepared.kept.indexOf(msgs[6]!));
+    expect(prepared.prefix.map((m) => m.content)).not.toContain('r'.repeat(4000));
   });
 
   test('recentTail keeps the newest complete turns that fit, never the head or a dangling reply', () => {

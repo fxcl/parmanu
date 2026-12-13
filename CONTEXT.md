@@ -15,7 +15,8 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
 - **Session**: the conversation file of a run (`session.jsonl`). Append-only records; the live view is rebuilt on load.
 - **Session record**: one JSONL line. `meta`/`start` seed the file, `msg` appends a message, `rebase` is a compaction
   or fresh start (kept head + where it took over, v2), `truncate` cuts the tail (a repeated reply, a dangling reply on
-  resume), `usage` stores the server's token count, `state` persists loop counters. `base` is v1 and only ever loaded.
+  resume), `usage` stores the server's token count with fingerprints of the counted prefix and the request shape
+  (a mismatch makes the count stale and `tokens()` estimates instead), `state` persists loop counters. `base` is v1 and only ever loaded.
   Every message is written once; a compaction adds a small record instead of the whole array, so the file does not
   grow again with every compaction.
 - **Turn mark**: a line in `turns.jsonl` for each message the user sends: its line count in the session file, its text,
@@ -32,9 +33,12 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
 - **Compaction**: the conversation summarized into a handover note; the note travels in the head message under
   `# Handover note from earlier in this run`, and the next compaction carries the previous note forward. The newest
   complete turns stay verbatim after the head (a dangling reply never does), and what they do not cover is covered
-  by the note alone, which the head says while naming the session file that keeps the full transcript. A summary
-  reply that calls a tool is rejected for the previous note. A recovery pass starts a fresh head without a note,
-  so the notes end there.
+  by the note alone, which the head says while naming the session file that keeps the full transcript. When the
+  retained tail's cut splits a turn still in progress, the older history and that turn's early messages are
+  summarized separately and joined `Current task (early messages)` in the note. A summary reply that calls a
+  tool, is empty or is over-long is rejected; except on overflow, a failed summary leaves the conversation
+  untouched, and an edit made while the summary runs discards the note. A recovery pass starts a fresh head
+  without a note, so the notes end there.
 - **Recovery policies** (small-model guards, parmanu-specific): **thrash** (whole-file rewrites that stop getting
   closer — the closest version comes back, rewrites pause), **looped episodes** (short passes with a loop note),
   **restart-smart** (a fresh start, the stalled attempt kept aside), **design switch** (a fresh-context call names a

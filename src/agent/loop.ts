@@ -339,7 +339,7 @@ async function loop(a: State): Promise<RunResult> {
       a.turn--;
       continue;
     }
-    session.observe(r.usage.prompt, countBefore, built.unpersistedTokens);
+    session.observe(r.usage.prompt, countBefore, built.unpersistedTokens, built.requestHash);
     deps.ledger.append('llm', {
       turn: a.turn,
       prompt: r.usage.prompt,

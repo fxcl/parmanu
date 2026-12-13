@@ -102,9 +102,10 @@ describe('request budget', () => {
   test('the server can trigger compaction even when the character estimate is low', async () => {
     const { maybeCompact } = await import('../../src/agent/compaction');
     const a = state();
+    a.deps.llm = { async chat() { return { content: '## Next action\nEdit math.js.', toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } }; } };
     const built = buildTurnRequest(a, { maxTokens: 500 });
-    a.session.observe(a.budget.window - 100, a.session.messages.length, built.unpersistedTokens);
-    await maybeCompact(a, 'hard', { requestOnly: built.requestOnly, outputTokens: built.metadata.outputTokens });
+    a.session.observe(a.budget.window - 100, a.session.messages.length, built.unpersistedTokens, built.requestHash);
+    await maybeCompact(a, 'hard', { requestOnly: built.requestOnly, outputTokens: built.metadata.outputTokens, requestHash: built.requestHash });
     expect(a.session.compactions).toBe(1);
   });
 

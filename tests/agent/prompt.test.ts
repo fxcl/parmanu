@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { FULL_GUIDE, SUBAGENT_GUIDE } from '../../src/agent/fullprompt';
-import { COMPACT_REQUEST, LONG_GUIDE, promptSections, systemPrompt } from '../../src/agent/prompt';
+import { COMPACT_REQUEST, LONG_GUIDE, promptSections, SPLIT_COMPACT_REQUEST, systemPrompt } from '../../src/agent/prompt';
 import { systemFor } from '../../src/agent/prompts';
 import type { AgentDeps } from '../../src/agent/state';
 
@@ -50,6 +50,14 @@ test('compaction asks for the constraints, dead ends and exact next action neede
   for (const heading of ['## Goal and constraints', '## Current status', '## Findings and decisions', '## Files and changes', '## Verification', '## Dead ends', '## Next action']) {
     expect(COMPACT_REQUEST).toContain(heading);
   }
+  expect(COMPACT_REQUEST).toContain('do not invent file operations');
+});
+
+test('a split compaction asks for the current turn alone, without inferring past the cut', () => {
+  for (const heading of ['## Original request', '## Early progress', '## Context needed to continue']) {
+    expect(SPLIT_COMPACT_REQUEST).toContain(heading);
+  }
+  expect(SPLIT_COMPACT_REQUEST).toContain('do not infer');
 });
 
 test('a subagent gets the narrow guide, not the main agent workflow, but keeps rules and safety', () => {

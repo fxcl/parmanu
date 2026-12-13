@@ -5,8 +5,8 @@ import { Interrupted } from '../llm/abortable';
 import { ContextOverflowError, InfraError } from '../llm/client';
 import type { ChatRequest, Message } from '../llm/types';
 import { relative } from 'node:path';
-import { estimate, recentTail, shrinkToolResults, type Session } from './session';
-import { COMPACT_REQUEST, taskMessage } from './prompt';
+import { estimate, prepareCompaction, shrinkToolResults, type Session } from './session';
+import { COMPACT_REQUEST, SPLIT_COMPACT_REQUEST, taskMessage } from './prompt';
 import { schemasFor } from './schemas';
 import { FACTS_HEADING, harnessFacts } from './facts';
 import { estimateInputTokens, estimateTotalTokens, type RequestSizes } from './request';
@@ -34,6 +34,9 @@ const keepTokensFor = (window: number) => Math.min(8000, Math.max(1000, Math.flo
 /** What the request keeps free for itself and for the answer: the old tool results are cut down until it does. */
 const RESERVE = 4000;
 
+/** How much of one tool result the summary request reads: enough to say what it showed, not enough to drown the note. */
+const SUMMARY_TOOL_CHARS = 2000;
+
 /**
  * The previous handover note of this run: the one in the head, the conversation's second message after a compaction.
  * The last marker in the head is the one, since the task quoted in front of it may use the same words. A recovery
@@ -50,11 +53,26 @@ function previousNote(session: Session): string | undefined {
   return note && note !== NO_NOTE ? note : undefined;
 }
 
+/**
+ * Tool results as the summary request reads them: capped at their start, with the cut said plainly. Only the
+ * request's copy is cut — the stored conversation and the retained tail keep the full text, so nothing the
+ * next steps act on is shortened by a summarizer that only needed the gist.
+ */
+function truncateForSummary(messages: Message[]): Message[] {
+  return messages.map((m) =>
+    m.role === 'tool' && m.content.length > SUMMARY_TOOL_CHARS
+      ? { ...m, content: `${m.content.slice(0, SUMMARY_TOOL_CHARS)}\n[... ${m.content.length - SUMMARY_TOOL_CHARS} more characters truncated]` }
+      : m);
+}
+
 export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'manual' | 'overflow', focus?: string): Promise<void> {
   const { session, budget, deps } = a;
   await deps.beforeCompact?.(reason === 'manual' ? 'manual' : 'auto', focus);
   const before = session.tokens();
   const previous = previousNote(session);
+  // A summary is written about the conversation as it stands now; if anything rewrites it while the request
+  // runs, that edit wins and the note about the old text is discarded rather than rebased over the new one.
+  const snapshot = JSON.stringify(session.messages);
   let ask = COMPACT_REQUEST;
   if (focus) ask += `\n\nThe user asks the note to focus on: ${focus}`;
   // The previous note is still in the conversation's head; it is said again at the end so that the request for the
@@ -63,57 +81,116 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
   if (previous) {
     // A note too long to carry whole is cut in the middle, so its next steps, which come last, stay.
     const previousMax = previousMaxFor(budget.window);
-    const kept = previous.length <= previousMax ? previous : `${previous.slice(0, Math.floor(previousMax * 0.6))}\n[... the middle of the earlier note was cut here]\n${previous.slice(-Math.floor(previousMax * 0.4))}`;
-    carry = `\n\nThe previous handover note of this run follows. Carry forward what still matters; drop what is done:\n\n${kept}`;
+    const keptPrev = previous.length <= previousMax ? previous : `${previous.slice(0, Math.floor(previousMax * 0.6))}\n[... the middle of the earlier note was cut here]\n${previous.slice(-Math.floor(previousMax * 0.4))}`;
+    carry = `\n\nThe previous handover note of this run follows. Carry forward what still matters; drop what is done:\n\n${keptPrev}`;
   }
-  // The compaction request itself has to fit, the previous note it carries included: the old tool results are cut
-  // down until conversation, request and reply fit the window. What is kept free is never less than the reserve.
   const est = (ms: Message[]) => ms.reduce((n, m) => n + estimate(m), 0);
   const tools = schemasFor(deps);
+  const noteCap = noteTokensFor(budget.window);
   const chatRequest = (ms: Message[], text: string): ChatRequest => ({
     messages: [...ms, { role: 'user', content: text }],
     tools,
-    maxTokens: noteTokensFor(budget.window),
+    maxTokens: noteCap,
     think: false,
   });
   // Tools and the request itself are part of what has to fit; RESERVE remains the minimum kept free.
   const inputOf = (ms: Message[]) => estimateInputTokens({ messages: ms, tools });
   const requestBefore = inputOf(session.messages);
-  const room = Math.max(RESERVE, estimateTotalTokens(chatRequest([], ask + carry)));
-  const bareRoom = Math.max(RESERVE, estimateTotalTokens(chatRequest([], ask)));
-  let msgs = session.messages;
-  let maxChars = 8000;
-  while (est(msgs) + room > budget.window && maxChars >= 400) {
-    msgs = shrinkToolResults(msgs, maxChars, 1);
-    maxChars = Math.floor(maxChars / 2);
+  // Each summary request has to fit on its own: tool results are truncated for the summarizer first, then cut
+  // down further until conversation, request and reply fit the window. The carried previous note is left out
+  // only when that is what makes the request fit; a segment that cannot be cut down far enough either way goes
+  // out as it is, as it always did, and takes the note along.
+  const fit = (base: Message[], text: string, withCarry: string): { msgs: Message[]; carryText: string } => {
+    let msgs = truncateForSummary(base);
+    const roomFor = (t: string) => Math.max(RESERVE, estimateTotalTokens(chatRequest([], t)));
+    let maxChars = 8000;
+    while (est(msgs) + roomFor(text + withCarry) > budget.window && maxChars >= 400) {
+      msgs = shrinkToolResults(msgs, maxChars, 1);
+      maxChars = Math.floor(maxChars / 2);
+    }
+    let carryText = withCarry;
+    if (carryText && est(msgs) + roomFor(text + carryText) > budget.window && est(msgs) + roomFor(text) <= budget.window) carryText = '';
+    return { msgs, carryText };
+  };
+  // Where the retained tail starts decides what there is to summarize. When the cut splits a turn still in
+  // progress, the older history gets the rolling summary and the turn's early messages get their own, written
+  // without sight of what follows the cut; the two are joined under the early-messages heading. When nothing
+  // falls before the cut at all, the whole conversation is the rolling summary's input, as before.
+  const prepared = prepareCompaction(session.messages, keepTokensFor(budget.window));
+  const kept = prepared.kept;
+  deps.ledger.append('compact_start', { reason, before, turn: a.turn, split: prepared.split });
+  const wholeAlone = !prepared.split && prepared.history.length === 0;
+  interface Segment { phase: 'history' | 'prefix'; base: Message[]; text: string; carry: string }
+  const segments: Segment[] = [];
+  if (wholeAlone || prepared.history.length > 0 || carry) {
+    segments.push({
+      phase: 'history',
+      base: wholeAlone ? session.messages : session.messages.slice(0, prepared.split ? prepared.turnStart : prepared.cut),
+      text: ask,
+      carry,
+    });
   }
-  // The previous note is left out only when that is what makes the request fit: the summary is then written from
-  // the conversation alone. A conversation that cannot be cut down far enough either way goes out as it is, as it
-  // always did, and takes the note along.
-  if (carry && est(msgs) + room > budget.window && est(msgs) + bareRoom <= budget.window) carry = '';
+  if (prepared.split && prepared.prefix.length > 0) {
+    // The prefix goes with the system message and the task head, so its summary knows what turn it belongs to.
+    const base = [session.messages[0], session.messages[1], ...prepared.prefix].filter((m): m is Message => m !== undefined);
+    segments.push({ phase: 'prefix', base, text: SPLIT_COMPACT_REQUEST, carry: '' });
+  }
+  // Nothing new was written: the previous note still says more about the work than nothing would. This fallback
+  // is only for a compaction that must shrink the conversation anyway — an overflow, or a summary request the
+  // server itself turned away as too long. Any other failed summary leaves the conversation exactly as it was:
+  // an automatic or manual compaction that cannot write its note has bought nothing by discarding the original.
+  const fallbackNote = previous
+    ? `This note is from the compaction before this one. The work done since was not summarized, so check what it says before you follow its next steps.\n\n${previous}`
+    : NO_NOTE;
   let note = '';
-  try {
-    // Same tools as the run, so the cached prompt prefix stays valid and only the request is new.
-    const r = await deps.llm.chat(chatRequest(msgs, ask + carry));
-    // A reply that calls a tool instead of writing the note has no usable note in its text: reject it and
-    // fall back below, rather than carrying a fragment the model never meant as a handover.
-    if (r.toolCalls?.length) deps.ledger.append('compact_failed', { reason: 'tool_calls', turn: a.turn });
-    else note = r.content.trim();
-  } catch (e) {
-    // The note is a nicety; the conversation is what has to shrink. When the server's window is smaller than the
-    // estimate, even the request for the note does not fit: the conversation is cut down without it.
-    if (e instanceof Interrupted) throw e;
-    if (e instanceof InfraError && !(e instanceof ContextOverflowError)) throw e;
+  const parts: string[] = [];
+  for (const seg of segments) {
+    const { msgs, carryText } = fit(seg.base, seg.text, seg.carry);
+    let reply = '';
+    let failure: string | undefined;
+    try {
+      // Same tools as the run, so the cached prompt prefix stays valid and only the request is new.
+      const r = await deps.llm.chat(chatRequest(msgs, seg.text + carryText));
+      // A reply that calls a tool instead of writing the note has no usable note in its text, and an empty or
+      // over-long one would mislead the next steps more than the original conversation would: all are rejected
+      // as failures rather than carried as a handover the model never meant to write.
+      if (r.toolCalls?.length) failure = 'tool_calls';
+      else if (!r.content.trim()) failure = 'empty';
+      else if (est([{ role: 'user', content: r.content }]) > noteCap) failure = 'oversize';
+      else reply = r.content.trim();
+    } catch (e) {
+      // The note is a nicety; the conversation is what has to shrink. When the server's window is smaller than the
+      // estimate, even the request for the note does not fit: the conversation is cut down without it.
+      if (e instanceof Interrupted) throw e;
+      if (e instanceof ContextOverflowError) failure = 'overflow';
+      else if (e instanceof InfraError) {
+        deps.ledger.append('compact_failed', { reason: 'infra', phase: seg.phase, turn: a.turn });
+        throw e;
+      } else failure = 'error';
+    }
+    if (failure) {
+      deps.ledger.append('compact_failed', { reason: failure, phase: seg.phase, turn: a.turn });
+      if (reason === 'overflow' || failure === 'overflow') {
+        note = fallbackNote;
+        parts.length = 0;
+      } else {
+        // An over-long note at the automatic levels latches like a non-shrinking one, so the run does not pay
+        // for the same rejected summary request every turn until the conversation grows past it.
+        if ((reason === 'soft' || reason === 'hard') && failure === 'oversize') {
+          a.compactBlocked = true;
+          a.compactBlockedAt = before;
+        }
+        return;
+      }
+      break;
+    }
+    parts.push(seg.phase === 'prefix' ? `## Current task (early messages)\n${reply}` : reply);
   }
-  // Nothing new was written: the previous note still says more about the work than nothing would.
-  if (!note) {
-    note = previous
-      ? `This note is from the compaction before this one. The work done since was not summarized, so check what it says before you follow its next steps.\n\n${previous}`
-      : NO_NOTE;
+  if (!note) note = parts.join('\n\n') || fallbackNote;
+  if (JSON.stringify(session.messages) !== snapshot) {
+    deps.ledger.append('compact_failed', { reason: 'stale', turn: a.turn });
+    return;
   }
-  // The newest complete turns stay verbatim after the note: they are what the next steps act on, and a summary
-  // of them would only paraphrase what the model can still read exactly.
-  const kept = recentTail(session.messages, keepTokensFor(budget.window));
   // What the retained tail does not cover is now covered by the note alone. Say so, and name where the full
   // transcript still lives, so the model treats the note as lossy instead of guessing at what was cut.
   const coverage =
@@ -144,7 +221,7 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
 }
 
 export async function maybeCompact(a: State, level: 'soft' | 'hard', size: RequestSizes): Promise<void> {
-  const t = a.session.tokens(size.requestOnly);
+  const t = a.session.tokens(size.requestOnly, size.requestHash);
   const total = t + size.outputTokens;
   if (a.compactBlocked) {
     // Blocked because the replacement would not have shrunk the conversation at that size. It stays blocked

@@ -79,7 +79,12 @@ export type TurnRequestOptions = Omit<ChatRequest, 'messages' | 'tools'>;
 export interface RequestSizes {
   requestOnly: RequestOnly;
   outputTokens: number;
+  /** Identity of the stable request parts (model, system text, tool schemas) a measured count was taken under. */
+  requestHash: string;
 }
+
+/** The fingerprint a measured prompt count is checked against before it is trusted for this request shape. */
+const requestHashFor = (model: string, meta: RequestMetadata) => hash(`${model}|${meta.systemHash}|${meta.toolsHash}`);
 
 /** The one assembly both turn entry points share, so sizing and sending cannot drift apart. */
 function turnParts(a: State, opts: TurnRequestOptions): { context: Message; tools: ToolSchema[]; request: ChatRequest } {
@@ -90,10 +95,14 @@ function turnParts(a: State, opts: TurnRequestOptions): { context: Message; tool
 
 const requestOnlyOf = (context: Message, tools: ToolSchema[]) => ({ tools: toolsTokens(tools), harness: estimate(context) });
 
-/** The sizes compaction needs, without hashing the stable parts for a ledger entry. */
+/** The sizes compaction needs, and the request fingerprint its measured count is checked against. */
 export function estimateTurnRequest(a: State, opts: TurnRequestOptions): RequestSizes {
   const { context, tools, request } = turnParts(a, opts);
-  return { requestOnly: requestOnlyOf(context, tools), outputTokens: estimateOutputTokens(request) };
+  return {
+    requestOnly: requestOnlyOf(context, tools),
+    outputTokens: estimateOutputTokens(request),
+    requestHash: requestHashFor(a.deps.profile.model, requestMetadata(request)),
+  };
 }
 
 export interface BuiltTurnRequest {
@@ -103,6 +112,8 @@ export interface BuiltTurnRequest {
   /** The request-only parts, kept separate so an old usage record can discount only what it counted. */
   requestOnly: RequestOnly;
   metadata: RequestMetadata;
+  /** The fingerprint the session stores with the server's count for this request. */
+  requestHash: string;
 }
 
 /**
@@ -118,5 +129,6 @@ export function buildTurnRequest(a: State, opts: TurnRequestOptions): BuiltTurnR
     unpersistedTokens: requestOnly.tools + requestOnly.harness,
     requestOnly,
     metadata,
+    requestHash: requestHashFor(a.deps.profile.model, metadata),
   };
 }
