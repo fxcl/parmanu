@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atCheckpoint, filesProblem, restoreCheckpoint, takeCheckpoint, writeFiles } from '../../src/agent/checkpoint';
@@ -161,6 +161,20 @@ describe('checkpoint', () => {
     symlinkSync(outside, join(root, 'dir'));
     expect(writeFiles(root, nested)).toBe('dir/f.txt: dir is a symbolic link now');
     expect(existsSync(join(outside, 'f.txt'))).toBe(false);
+  });
+
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a failure while preparing a plan restores earlier targets', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n' });
+    const ro = join(root, 'ro');
+    mkdirSync(ro);
+    chmodSync(ro, 0o500);
+    try {
+      expect(writeFiles(root, { 'a.txt': 'a1\n', 'ro/b.txt': 'x\n' })).toContain('Nothing was restored');
+    } finally {
+      chmodSync(ro, 0o700);
+    }
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a0\n');
+    expect(existsSync(join(root, 'ro', 'b.txt'))).toBe(false);
   });
 
   test('a refused write plan creates no files or directories and truncates nothing', () => {

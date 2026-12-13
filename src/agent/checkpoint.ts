@@ -1,6 +1,6 @@
 import { isUtf8 } from 'node:buffer';
-import { closeSync, constants, existsSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs';
-import { isAbsolute, join, relative } from 'node:path';
+import { chmodSync, closeSync, constants, existsSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import { changedFiles, git, revertFiles } from '../git/git';
 
 /**
@@ -171,20 +171,11 @@ function swapProblem(root: string, f: string, end: 'write' | 'remove', makeMissi
   return null;
 }
 
-/** Opens one file of the plan for writing, without truncating it yet (see writeFiles). */
-function openPut(root: string, f: string): number | string {
+/** Opens one file of a temporary write, without truncating it yet (see writeFiles). */
+function openTemp(root: string, f: string): number | string {
   const problem = swapProblem(root, f, 'write');
   if (problem) return problem;
-  let fd: number;
-  try {
-    fd = openSync(join(root, f), constants.O_WRONLY | constants.O_CREAT | NOFOLLOW);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ELOOP') return `${f}: it is a symbolic link now`;
-    throw e;
-  }
-  // O_NOFOLLOW protects the last component only; a parent swapped between swapProblem and open could still
-  // redirect it. Check the opened path before writing: the fd stays on the inode opened here even if the path
-  // is swapped again after this.
+  const fd = openSync(join(root, f), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW);
   try {
     const inside = relative(realpathSync(root), realpathSync(join(root, f)));
     if (inside.startsWith('..') || isAbsolute(inside)) {
@@ -209,6 +200,86 @@ function writeFd(fd: number, buf: Buffer): void {
   }
 }
 
+/** A file's state before a transaction: its bytes and mode, a link's target, or its absence. */
+type Snapshot = { kind: 'file'; data: Buffer; mode: number } | { kind: 'link'; target: string } | { kind: 'absent' };
+
+function snapshot(root: string, f: string): Snapshot {
+  const abs = join(root, f);
+  try {
+    const st = lstatSync(abs);
+    if (st.isSymbolicLink()) return { kind: 'link', target: readlinkSync(abs) };
+    if (!st.isFile()) throw new Error(`${f}: it is not a regular file`);
+    return { kind: 'file', data: readFileSync(abs), mode: st.mode };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'absent' };
+    throw e;
+  }
+}
+
+function restoreSnapshot(root: string, f: string, snap: Snapshot): void {
+  const abs = join(root, f);
+  if (snap.kind === 'absent') rmSync(abs, { force: true });
+  else if (snap.kind === 'link') {
+    rmSync(abs, { force: true });
+    symlinkSync(snap.target, abs);
+  } else {
+    writeFileSync(abs, snap.data);
+    chmodSync(abs, snap.mode);
+  }
+}
+
+/** Replaces a target with a prepared temporary file; Windows needs the old file removed before rename. */
+function replaceFile(tmp: string, target: string): void {
+  try {
+    renameSync(tmp, target);
+  } catch {
+    rmSync(target, { force: true });
+    renameSync(tmp, target);
+  }
+}
+
+/**
+ * Applies a write plan as one transaction where the platform allows it: temporary files are prepared first, every
+ * affected path is snapshotted, then the optional revert runs and the temporary files are renamed into place. A
+ * failure restores the snapshots; the remaining limitation is the file-system race between snapshot and rename.
+ */
+function applyChanges(root: string, writes: [string, Buffer][], removals: string[], before?: () => void, extraAffected: string[] = []): string | null {
+  const affected = [...new Set([...writes.map(([f]) => f), ...removals, ...extraAffected])];
+  const temps: [string, string][] = [];
+  const snapshots = new Map<string, Snapshot>();
+  try {
+    for (const [f, buf] of writes) {
+      const abs = join(root, f);
+      const tmp = join(dirname(f), `.parmanu-restore-${process.pid}-${temps.length}.tmp`);
+      const fd = openTemp(root, tmp);
+      if (typeof fd === 'string') throw new Error(fd);
+      try {
+        writeFd(fd, buf);
+      } finally {
+        closeSync(fd);
+      }
+      temps.push([tmp, abs]);
+    }
+    for (const f of affected) snapshots.set(f, snapshot(root, f));
+    before?.();
+    for (const f of removals) rmSync(join(root, f), { force: true });
+    for (const [tmp, target] of temps) replaceFile(join(root, tmp), target);
+    return null;
+  } catch (e) {
+    let rollback = '';
+    for (const [f, snap] of snapshots) {
+      try {
+        restoreSnapshot(root, f, snap);
+      } catch {
+        rollback = ' Some files could not be put back after the failed restore.';
+      }
+    }
+    return `Nothing was restored: ${(e as Error).message}.${rollback}`;
+  } finally {
+    for (const [tmp] of temps) rmSync(join(root, tmp), { force: true });
+  }
+}
+
 /** Why writeFiles would write nothing, checked before anything is. */
 export function filesProblem(root: string, files: Writes): string | null {
   const entries = Object.entries(files);
@@ -221,40 +292,19 @@ export function filesProblem(root: string, files: Writes): string | null {
 
 /**
  * Writes every file in the plan (null removes it), all of their paths checked before the first one is written.
- * Returns why the plan was refused before any file was truncated or removed. A directory or empty file opened
- * earlier in the plan can remain if the tree changes midway.
+ * Files are prepared as temporary files and renamed into place; a failure restores the snapshots taken just before
+ * the commit. A directory or temporary file can remain if the tree changes midway.
  */
 export function writeFiles(root: string, files: Writes): string | null {
   const problem = filesProblem(root, files);
   if (problem) return problem;
-  // Every path is rechecked without creating anything first, and only then reopened, so a link swapped in
-  // since the plan check refuses the whole plan before a directory is made or a file created empty.
+  const writes: [string, Buffer][] = [];
+  const removals: string[] = [];
   for (const [f, content] of Object.entries(files)) {
-    const p = swapProblem(root, f, content === null ? 'remove' : 'write', false);
-    if (p) return p;
+    if (content === null) removals.push(f);
+    else writes.push([f, Buffer.isBuffer(content) ? content : Buffer.from(content)]);
   }
-  // Every path is reopened and rechecked before anything is truncated or removed, so a link swapped in since
-  // the plan check refuses content writes; a directory or empty file may have been created before the refusal.
-  const opened: { fd: number; buf: Buffer }[] = [];
-  const removalsToMake: string[] = [];
-  try {
-    for (const [f, content] of Object.entries(files)) {
-      if (content === null) {
-        const p = swapProblem(root, f, 'remove', false);
-        if (p) return p;
-        removalsToMake.push(f);
-      } else {
-        const fd = openPut(root, f);
-        if (typeof fd === 'string') return fd;
-        opened.push({ fd, buf: Buffer.isBuffer(content) ? content : Buffer.from(content) });
-      }
-    }
-    for (const f of removalsToMake) rmSync(join(root, f), { force: true });
-    for (const { fd, buf } of opened) writeFd(fd, buf);
-    return null;
-  } finally {
-    for (const { fd } of opened) closeSync(fd);
-  }
+  return applyChanges(root, writes, removals);
 }
 
 /** The files that go back to the base: those the checkpoint has as deleted, and those made after it. */
@@ -287,8 +337,8 @@ export function checkpointProblem(root: string, base: string, cp: Checkpoint): s
 }
 
 /**
- * Puts the tree back as the checkpoint has it. Returns why it was not done, with nothing written, when the tree is
- * not as the checkpoint expects; null when the tree is the checkpoint again.
+ * Puts the tree back as the checkpoint has it. Returns why it was not done when the tree cannot take it; a failed
+ * commit restores the snapshots taken before the revert, as far as the file system allows.
  */
 export function restoreCheckpoint(root: string, base: string, cp: Checkpoint): string | null {
   const problem = checkpointProblem(root, base, cp);
@@ -296,18 +346,12 @@ export function restoreCheckpoint(root: string, base: string, cp: Checkpoint): s
   const writes: [string, Buffer][] = [];
   for (const [f, content] of Object.entries(cp.files)) if (content !== null) writes.push([f, Buffer.from(content)]);
   for (const [f, b64] of Object.entries(cp.binary ?? {})) writes.push([f, Buffer.from(b64, 'base64')]);
-  // A path the checkpoint writes itself is never reverted to the base, and neither is its ancestor: reverting
-  // an ancestor recreates the base's file where the checkpoint has a directory, deleting the file opened
-  // below it (the write would land in an unlinked file and the restored tree would lose it).
   const writePaths = writes.map(([w]) => w.replaceAll('\\', '/'));
   const underWrite = (p: string) => {
     const n = p.replaceAll('\\', '/');
     return writePaths.some((w) => w === n || w.startsWith(`${n}/`));
   };
   const revertPaths = removals(root, base, cp).filter((p) => !underWrite(p));
-  // Rechecked and opened before the revert, not after it: the revert recreates removed paths from the base,
-  // which can put a file where a checkpoint file needs a directory, and a link swapped in meanwhile must
-  // refuse the restore before anything has been reverted or written.
   for (const [f] of writes) {
     const p = swapProblem(root, f, 'write', false);
     if (p) return p;
@@ -316,17 +360,5 @@ export function restoreCheckpoint(root: string, base: string, cp: Checkpoint): s
     const p = swapProblem(root, f, 'remove', false);
     if (p) return p;
   }
-  const opened: { fd: number; buf: Buffer }[] = [];
-  try {
-    for (const [f, buf] of writes) {
-      const fd = openPut(root, f);
-      if (typeof fd === 'string') return fd;
-      opened.push({ fd, buf });
-    }
-    revertFiles(root, base, revertPaths);
-    for (const { fd, buf } of opened) writeFd(fd, buf);
-    return null;
-  } finally {
-    for (const { fd } of opened) closeSync(fd);
-  }
+  return applyChanges(root, writes, [], () => revertFiles(root, base, revertPaths), revertPaths);
 }
