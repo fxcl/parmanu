@@ -29,6 +29,28 @@ export function networkFailure(e: { name?: string; code?: unknown }, baseUrl: st
 /** The loopback test networkFailure already uses, exported for the retry loops' local-refusal cap. */
 export const isLoopbackUrl = (baseUrl: string): boolean => LOOPBACK.test(baseUrl);
 
+/**
+ * Loopback endpoints bypass any system HTTP proxy: a proxy in the environment would otherwise swallow
+ * (or fail) traffic meant for a local llama.cpp or gateway on this machine. Bun's fetch honours
+ * NO_PROXY, so the loopback names are added to it once, preserving whatever is already there.
+ */
+export function ensureLoopbackProxyBypass(baseUrl: string, env: Record<string, string | undefined> = process.env): boolean {
+  if (!isLoopbackUrl(baseUrl)) return false;
+  let host = 'localhost';
+  try {
+    host = new URL(baseUrl).hostname || 'localhost';
+  } catch {
+    /* the loopback regex already matched; keep the default name */
+  }
+  const names = [...new Set([host, 'localhost', '127.0.0.1', '::1'])];
+  for (const key of ['NO_PROXY', 'no_proxy'] as const) {
+    const cur = (env[key] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const merged = [...new Set([...cur, ...names])];
+    if (merged.length !== cur.length) env[key] = merged.join(',');
+  }
+  return true;
+}
+
 /** True when a fetch failed because nothing listened. Bun reports it as a ConnectionRefused code; other runtimes as ECONNREFUSED. */
 export function isConnectionRefused(e: unknown): boolean {
   const o = e as { code?: unknown; name?: string; message?: string } | null;

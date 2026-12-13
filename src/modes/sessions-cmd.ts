@@ -2,25 +2,25 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Ledger } from '../ledger/ledger';
-import { exportHtml, exportJsonl, importJsonl } from '../sessions/export';
+import { exportHtml, exportJsonl, exportMarkdown, importJsonl } from '../sessions/export';
 import { humanBytes, runGc } from '../sessions/gc';
 import { listSessions, registerRunsDir, resolveSession } from '../sessions/index';
 import type { CliIO } from './types';
 
 /** `export`, `import` and `gc`: session files in and out of the runs dir. */
 
-/** `anu export <id|dir> [--html|--jsonl] [-o <file>]`: a session as a web page or a JSONL export. */
+/** `anu export <id|dir> [--html|--jsonl|--md] [-o <file>]`: a session as a web page, a JSONL export or Markdown. */
 export function exportCmd(args: string[], io: CliIO): number {
   let p;
   try {
-    p = parseArgs({ args, allowPositionals: true, options: { html: { type: 'boolean' }, jsonl: { type: 'boolean' }, output: { type: 'string', short: 'o' } } });
+    p = parseArgs({ args, allowPositionals: true, options: { html: { type: 'boolean' }, jsonl: { type: 'boolean' }, md: { type: 'boolean' }, output: { type: 'string', short: 'o' } } });
   } catch (e) {
-    io.err(`${(e as Error).message}\nUsage: anu export <id|dir> [--html|--jsonl] [-o <file>]`);
+    io.err(`${(e as Error).message}\nUsage: anu export <id|dir> [--html|--jsonl|--md] [-o <file>]`);
     return 1;
   }
   const ref = p.positionals[0];
   if (!ref) {
-    io.err('Usage: anu export <id|dir> [--html|--jsonl] [-o <file>]');
+    io.err('Usage: anu export <id|dir> [--html|--jsonl|--md] [-o <file>]');
     return 1;
   }
   const root = resolve(io.cwd);
@@ -32,10 +32,10 @@ export function exportCmd(args: string[], io: CliIO): number {
     io.err(`parmanu: ${(e as Error).message}`);
     return 1;
   }
-  const fmt = p.values.jsonl ? 'jsonl' : 'html';
+  const fmt = p.values.jsonl ? 'jsonl' : p.values.md ? 'md' : 'html';
   const dir = join(s.runsDir, s.id);
   const out = resolve(root, p.values.output ?? `parmanu-${s.id}.${fmt}`);
-  writeFileSync(out, fmt === 'html' ? exportHtml(dir) : exportJsonl(dir));
+  writeFileSync(out, fmt === 'html' ? exportHtml(dir) : fmt === 'md' ? exportMarkdown(dir) : exportJsonl(dir));
   io.out(out);
   return 0;
 }

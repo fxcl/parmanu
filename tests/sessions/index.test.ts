@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { indexPath, listSessions, registerRunsDir, removeSession, resolveSession } from '../../src/sessions/index';
+import { acquireSessionLock } from '../../src/sessions/lock';
 import { addTurn, writeInfo } from '../../src/sessions/turns';
 
 function env() {
@@ -73,5 +74,21 @@ describe('session index', () => {
     const moved: string[] = [];
     removeSession(e, '20261101T000000-aaaa', (p) => moved.push(p));
     expect(moved).toEqual([dir]);
+  });
+});
+
+describe('removeSession and the session lock', () => {
+  test('a session open in a live process cannot be removed; after release it can', () => {
+    const e = env();
+    const a = mkdtempSync(join(tmpdir(), 'parmanu-runsL-'));
+    const dir = run(a, '20261101T000000-lock', 'locked', 3000);
+    registerRunsDir(e, a);
+    const lock = acquireSessionLock(dir);
+    const trashed: string[] = [];
+    expect(() => removeSession(e, '20261101T000000-lock', (p) => trashed.push(p))).toThrow(/already open/);
+    expect(trashed).toEqual([]);
+    lock.release();
+    removeSession(e, '20261101T000000-lock', (p) => trashed.push(p));
+    expect(trashed).toEqual([dir]);
   });
 });

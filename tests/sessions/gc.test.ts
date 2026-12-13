@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerRunsDir } from '../../src/sessions/index';
 import { gcCandidates, humanBytes, runGc } from '../../src/sessions/gc';
+import { acquireSessionLock } from '../../src/sessions/lock';
 
 const DAY = 86_400_000;
 
@@ -88,5 +89,17 @@ describe('gc', () => {
     expect(humanBytes(512)).toBe('512 B');
     expect(humanBytes(2048)).toBe('2.0 KB');
     expect(humanBytes(5 * 1024 * 1024)).toBe('5.0 MB');
+  });
+});
+
+describe('gc and the session lock', () => {
+  test('a locked session is never a gc candidate, and becomes one again after release', () => {
+    const s = setup();
+    const dir = s.make('locked-run', 40 * DAY);
+    s.make('free-run', 40 * DAY);
+    const lock = acquireSessionLock(dir);
+    expect(gcCandidates(s.env, { days: 30, now: s.now }).map((x) => x.id)).toEqual(['free-run']);
+    lock.release();
+    expect(gcCandidates(s.env, { days: 30, now: s.now }).map((x) => x.id)).toEqual(expect.arrayContaining(['locked-run', 'free-run']));
   });
 });

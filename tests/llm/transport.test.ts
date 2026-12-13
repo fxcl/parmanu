@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { bodyText, isConnectionRefused, isLoopbackUrl, retryAfterMs, retryWaitBudgetMs, RetryWaiter } from '../../src/llm/transport';
+import { bodyText, ensureLoopbackProxyBypass, isConnectionRefused, isLoopbackUrl, retryAfterMs, retryWaitBudgetMs, RetryWaiter } from '../../src/llm/transport';
 
 describe('retry pacing', () => {
   test('backoff grows exponentially with ±10% jitter', async () => {
@@ -120,5 +120,26 @@ describe('bodyText', () => {
       return { done: false, value };
     });
     expect(await bodyText(res)).toBe('tökén');
+  });
+});
+
+describe('loopback proxy bypass', () => {
+  test('loopback names join NO_PROXY once, existing entries kept, remote URLs untouched', () => {
+    const env: Record<string, string | undefined> = {};
+    expect(ensureLoopbackProxyBypass('http://127.0.0.1:1234/v1', env)).toBe(true);
+    const once = env.NO_PROXY!;
+    expect(once).toContain('127.0.0.1');
+    expect(once).toContain('localhost');
+    expect(once).toContain('::1');
+    expect(env.no_proxy).toContain('127.0.0.1');
+    expect(ensureLoopbackProxyBypass('http://localhost:1234', env)).toBe(true);
+    expect(env.NO_PROXY).toBe(once);
+    const kept: Record<string, string | undefined> = { NO_PROXY: 'example.com' };
+    expect(ensureLoopbackProxyBypass('http://localhost:1234', kept)).toBe(true);
+    expect(kept.NO_PROXY).toContain('example.com');
+    expect(kept.NO_PROXY).toContain('localhost');
+    const remote: Record<string, string | undefined> = {};
+    expect(ensureLoopbackProxyBypass('https://api.example.com/v1', remote)).toBe(false);
+    expect(remote.NO_PROXY).toBeUndefined();
   });
 });

@@ -31,8 +31,47 @@ export function toAttachment(name: string, b: Uint8Array): Attachment {
   return { name, mime, data: Buffer.from(b).toString('base64'), bytes: b.length };
 }
 
-/** @path ending in an image extension; punctuation after it (a comma, a full stop) ends the path. */
-const IMAGE_REF = /(?:^|\s)@(\S+?\.(?:png|jpe?g|gif|webp))(?=[\s,;:!?.)\]]|$)/gi;
+/** @path ending in an image extension; punctuation after it (a comma, a full stop) ends the path. The
+ * path may contain spaces (a dragged screenshot file), so it runs to the extension, not to whitespace. */
+const IMAGE_REF = /(?:^|\s)@([^\s@][^\n@]*?\.(?:png|jpe?g|gif|webp))(?=[\s,;:!?.)\]]|$)/gi;
+
+/**
+ * A dragged or pasted path as the file system has it: narrow no-break spaces (macOS writes one before
+ * AM/PM in screenshot names) read as plain spaces, terminal-escaped spaces/parens unescape, and one
+ * layer of surrounding quotes comes off.
+ */
+export function normalizeImageRef(ref: string): string {
+  let s = ref.trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) s = s.slice(1, -1);
+  return s.replace(/\\([ ()])/g, '$1').replace(/[\u202f\u00a0]/g, ' ');
+}
+
+/** A WSL-style /mnt/<drive>/... path as a Windows path; anything else is returned unchanged. */
+export function toLocalPath(ref: string, platform: string = process.platform): string {
+  const s = normalizeImageRef(ref);
+  if (platform !== 'win32') return s;
+  const m = /^\/mnt\/([a-zA-Z])\/(.*)$/.exec(s);
+  return m ? `${m[1]!.toUpperCase()}:\\${m[2]!.replaceAll('/', '\\')}` : s;
+}
+
+/** Spellings of one ref worth trying on disk: as typed, space/narrow-space swapped, unescaped. */
+export function imageRefVariants(ref: string): string[] {
+  const norm = normalizeImageRef(ref);
+  const swapped = norm.replace(/ /g, '\u202f');
+  return [...new Set([toLocalPath(ref), norm, swapped, ref])];
+}
+
+function findImageFile(ref: string, root: string): string | null {
+  for (const v of imageRefVariants(ref)) {
+    const path = isAbsolute(v) ? v : join(root, v);
+    try {
+      if (existsSync(path) && statSync(path).isFile()) return path;
+    } catch {
+      // unreadable variant: try the next spelling
+    }
+  }
+  return null;
+}
 
 /**
  * The images a message names as @path (relative to root, or absolute). The text is sent as typed, so the model
@@ -42,9 +81,9 @@ export function atImages(text: string, root: string): { images: Attachment[]; er
   const images: Attachment[] = [];
   const errors: string[] = [];
   for (const m of text.matchAll(IMAGE_REF)) {
-    const ref = m[1]!;
-    const path = isAbsolute(ref) ? ref : join(root, ref);
-    if (!existsSync(path) || !statSync(path).isFile()) {
+    const ref = m[1]!.trim();
+    const path = findImageFile(ref, root);
+    if (!path) {
       errors.push(`@${ref}: no such file`);
       continue;
     }
@@ -69,22 +108,54 @@ const WINDOWS_CLIPBOARD = [
   'if ($i) { $m = New-Object System.IO.MemoryStream; $i.Save($m, [System.Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($m.ToArray()) }',
 ].join('; ');
 
+/** The AppleScript that writes the clipboard's image data of one class to a file. */
+export const macClipboardScript = (cls: 'PNGf' | 'TIFF', file: string): string =>
+  `set f to open for access POSIX file "${file}" with write permission\nwrite (the clipboard as «class ${cls}») to f\nclose access f`;
+
+export interface MacClipboardDeps {
+  osa: (script: string) => boolean;
+  convert: (from: string, to: string) => boolean;
+  dir?: string;
+}
+
+/**
+ * The macOS clipboard image as PNG bytes: PNGf first, and when the clipboard holds only TIFF (the usual
+ * case for an image copied out of Preview or a browser) that class instead, converted with sips.
+ */
+export function readMacClipboard(deps: MacClipboardDeps = {
+  osa: (script) => {
+    const r = spawnSync('osascript', ['-e', script], { windowsHide: true });
+    return !r.error && r.status === 0;
+  },
+  convert: (from, to) => {
+    const r = spawnSync('sips', ['-s', 'format', 'png', from, '--out', to], { windowsHide: true });
+    return !r.error && r.status === 0;
+  },
+}): Uint8Array | null {
+  const dir = deps.dir ?? mkdtempSync(join(tmpdir(), 'parmanu-clip-'));
+  const png = join(dir, 'clip.png');
+  try {
+    if (deps.osa(macClipboardScript('PNGf', png)) && existsSync(png)) {
+      const bytes = readFileSync(png);
+      if (bytes.length) return bytes;
+    }
+    const tiff = join(dir, 'clip.tiff');
+    if (deps.osa(macClipboardScript('TIFF', tiff)) && existsSync(tiff) && deps.convert(tiff, png) && existsSync(png)) {
+      const bytes = readFileSync(png);
+      return bytes.length ? bytes : null;
+    }
+    return null;
+  } finally {
+    if (!deps.dir) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** The clipboard's image as PNG (or what the OS tool gives), or null when it holds none. */
 export function readClipboardImage(platform: string = process.platform): Uint8Array | null {
   if (platform === 'win32') {
     const out = run('powershell', ['-NoProfile', '-STA', '-Command', WINDOWS_CLIPBOARD]);
     return out ? Buffer.from(out.toString('utf8').trim(), 'base64') : null;
   }
-  if (platform === 'darwin') {
-    const dir = mkdtempSync(join(tmpdir(), 'parmanu-clip-'));
-    const file = join(dir, 'clip.png');
-    try {
-      const script = `set f to open for access POSIX file "${file}" with write permission\nwrite (the clipboard as «class PNGf») to f\nclose access f`;
-      const r = spawnSync('osascript', ['-e', script], { windowsHide: true });
-      return !r.error && r.status === 0 && existsSync(file) ? readFileSync(file) : null;
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
+  if (platform === 'darwin') return readMacClipboard();
   return run('wl-paste', ['--no-newline', '--type', 'image/png']) ?? run('xclip', ['-selection', 'clipboard', '-t', 'image/png', '-o']);
 }

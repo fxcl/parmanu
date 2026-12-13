@@ -33,9 +33,10 @@ function same(a: Saved, b: Saved): boolean {
   return 'bytes' in a && 'bytes' in b && a.bytes.equals(b.bytes);
 }
 
-/** git's output, or null when it failed. The project's own configuration applies: line endings, filters. */
+/** git's output, or null when it failed. The project's own configuration applies: line endings, filters —
+ * except core.fsmonitor, which would run a repo-configured command on an automatic call. */
 function ask(root: string, args: string[]): Buffer | null {
-  const p = Bun.spawnSync(['git', ...args], { cwd: root, stdout: 'pipe', stderr: 'pipe' });
+  const p = Bun.spawnSync(['git', '-c', 'core.fsmonitor=false', ...args], { cwd: root, stdout: 'pipe', stderr: 'pipe' });
   return p.exitCode === 0 ? p.stdout : null;
 }
 

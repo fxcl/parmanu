@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { commonPrefix, fileItems, fuzzyScore, listFiles, pathItems, slashItems } from '../../src/tui/complete';
+import { commonPrefix, FileIndex, fileItems, fuzzyScore, listFiles, pathItems, slashItems, walkFiles } from '../../src/tui/complete';
 import { makeRepo } from '../helpers/repo';
 
 const CMDS = [
@@ -53,5 +54,42 @@ describe('files', () => {
   test('commonPrefix', () => {
     expect(commonPrefix(['src/main.ts', 'src/menu.ts'])).toBe('src/m');
     expect(commonPrefix([])).toBe('');
+  });
+});
+
+describe('FileIndex', () => {
+  test('a non-git directory is walked, skipping artifact dirs, and directories complete', () => {
+    const root = mkdtempSync(join(tmpdir(), 'parmanu-nogit-idx-'));
+    mkdirSync(join(root, 'src', 'sub'), { recursive: true });
+    mkdirSync(join(root, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(root, 'src', 'main.ts'), 'x');
+    writeFileSync(join(root, 'src', 'sub', 'deep.ts'), 'y');
+    writeFileSync(join(root, 'node_modules', 'pkg', 'index.js'), 'z');
+    const ix = new FileIndex(root);
+    expect(ix.files()).toEqual(['src/main.ts', 'src/sub/deep.ts']);
+    expect(ix.dirs()).toEqual(['src/', 'src/sub/']);
+    expect(walkFiles(root)).toEqual(['src/main.ts', 'src/sub/deep.ts']);
+    const items = fileItems('@src/', ix.files());
+    expect(items.map((i) => i.label)).toContain('src/');
+    expect(items.map((i) => i.label)).toContain('src/main.ts');
+    expect(listFiles(root)).toEqual(['src/main.ts', 'src/sub/deep.ts']);
+  });
+
+  test('the listing is cached for the TTL and refreshed after it', () => {
+    let now = 1_000;
+    let calls = 0;
+    const ix = new FileIndex('/somewhere', {
+      ttlMs: 100,
+      now: () => now,
+      list: () => { calls++; return [`f${calls}.ts`]; },
+    });
+    expect(ix.files()).toEqual(['f1.ts']);
+    now += 50;
+    expect(ix.files()).toEqual(['f1.ts']);
+    expect(calls).toBe(1);
+    now += 60;
+    expect(ix.files()).toEqual(['f2.ts']);
+    expect(ix.refresh()).toEqual(['f3.ts']);
+    expect(calls).toBe(3);
   });
 });

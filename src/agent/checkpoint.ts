@@ -37,6 +37,14 @@ export function takeCheckpoint(root: string, base: string): Checkpoint {
   return { ...fileStates(root, changedFiles(root, base)), diff: git(root, ['diff', base]).out };
 }
 
+/**
+ * The file contents a checkpoint keeps, captured at one instant and without the diff: what the tree held
+ * when the capture ran. The diff text is derived from the base commit and can be produced afterwards.
+ */
+export function captureContents(root: string, base: string): Pick<Checkpoint, 'files' | 'binary'> {
+  return fileStates(root, changedFiles(root, base));
+}
+
 /** Every file the checkpoint has and how: the text files, and the binary ones as base64. */
 const contents = (cp: Checkpoint): Record<string, string | null> => ({ ...cp.files, ...cp.binary });
 
@@ -84,6 +92,13 @@ function writeProblem(root: string, writes: string[], removals: string[]): strin
     // .git by any spelling and at any depth (a submodule has one too): behind a ./, in another case, with backslashes.
     if (parts.some((p) => p.toLowerCase() === '.git')) return `${f}: inside .git`;
     if (parts.some((p) => !p || p === '.')) return `${f}: the path is not a plain one`;
+    // A nested repository: an ancestor (or the target itself) carrying its own .git — a directory for a
+    // clone, a file for a submodule. The outer checkpoint only ever saw a gitlink there, so writing or
+    // removing inside it could lose history no checkpoint can put back, and no path string says so.
+    for (let i = 1; i < parts.length; i++) {
+      if (existsSync(join(real, ...parts.slice(0, i), '.git'))) return `${f}: inside a nested repository (${parts.slice(0, i).join('/')})`;
+    }
+    if (kind(join(real, ...parts)) === 'dir' && existsSync(join(real, ...parts, '.git'))) return `${f}: it is a nested repository`;
     for (let i = 1; i <= parts.length; i++) {
       const k = kind(join(real, ...parts.slice(0, i)));
       const above = parts.slice(0, i).join('/');

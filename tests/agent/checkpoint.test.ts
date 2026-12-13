@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atCheckpoint, filesProblem, restoreCheckpoint, takeCheckpoint, writeFiles } from '../../src/agent/checkpoint';
-import { snapshotBaseline } from '../../src/git/git';
+import { revertFiles, snapshotBaseline } from '../../src/git/git';
 import { execPrefix, runShell, shellArgv } from '../../src/tools/shell';
 import { makeRepo } from '../helpers/repo';
 
@@ -215,6 +215,35 @@ describe('checkpoint', () => {
     expect(restoreCheckpoint(root, base, cp)).toBeNull();
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a1\n');
     expect(readFileSync(join(root, 'sub', 'f.txt'), 'utf8')).toBe('x1\n');
+  });
+
+  test('a nested repository is never written into or removed from by a restore or a revert', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n' });
+    const base = snapshotBaseline(root);
+    const sub = join(root, 'sub');
+    mkdirSync(join(sub, 'deep'), { recursive: true });
+    Bun.spawnSync(['git', 'init', '-q'], { cwd: sub });
+    writeFileSync(join(sub, 'file.txt'), 'nested\n');
+    writeFileSync(join(sub, 'deep', 'x.txt'), 'deep\n');
+    mkdirSync(join(sub, 'sub2', '.git'), { recursive: true });
+    // Inside a nested repo: the string '.git' never appears in these paths, yet the outer checkpoint
+    // only ever saw a gitlink, so writing or removing here could lose the nested history for good.
+    expect(filesProblem(root, { 'sub/file.txt': 'changed\n' })).toBe('sub/file.txt: inside a nested repository (sub)');
+    expect(writeFiles(root, { 'sub/file.txt': null })).toBe('sub/file.txt: inside a nested repository (sub)');
+    expect(filesProblem(root, { 'sub/deep/x.txt': 'changed\n' })).toBe('sub/deep/x.txt: inside a nested repository (sub)');
+    expect(writeFiles(root, { 'sub': 'x\n' })).toBe('sub: it is a nested repository');
+    expect(readFileSync(join(sub, 'file.txt'), 'utf8')).toBe('nested\n');
+    expect(readFileSync(join(sub, 'deep', 'x.txt'), 'utf8')).toBe('deep\n');
+    // A plain directory with no repository of its own still restores normally.
+    expect(writeFiles(root, { 'plain/f.txt': 'ok\n' })).toBeNull();
+    expect(readFileSync(join(root, 'plain', 'f.txt'), 'utf8')).toBe('ok\n');
+    // revertFiles deletes straight (recovery, baseline checks, scope-creep reverts): nested paths are left alone.
+    writeFileSync(join(sub, 'new-in-nested.txt'), 'keep\n');
+    writeFileSync(join(root, 'plain', 'new.txt'), 'gone\n');
+    revertFiles(root, base, ['sub/new-in-nested.txt', 'plain/new.txt', 'sub']);
+    expect(readFileSync(join(sub, 'new-in-nested.txt'), 'utf8')).toBe('keep\n');
+    expect(existsSync(join(root, 'plain', 'new.txt'))).toBe(false);
+    expect(existsSync(join(sub, '.git'))).toBe(true);
   });
 });
 

@@ -50,15 +50,25 @@ export function addTurn(runDir: string, t: TurnMark): void {
   appendFileSync(turnsFile(runDir), JSON.stringify(t) + '\n');
 }
 
-/** Names the checkpoint taken when message `turn` ended. The file has a line a message, so it is written again whole. */
-export function setTurnEnd(runDir: string, turn: number, end: string): void {
+/** Rewrites one turn mark's fields. The file has a line a message, so it is written again whole. */
+function rewriteTurn(runDir: string, turn: number, patch: (t: TurnMark) => TurnMark): void {
   const turns = readTurns(runDir);
   if (!turns[turn]) return;
-  turns[turn] = { ...turns[turn]!, end };
+  turns[turn] = patch(turns[turn]!);
   // Through a new file that replaces the old one at once: a crash on the way leaves the marks as they were.
   const next = `${turnsFile(runDir)}.${process.pid}.tmp`;
   writeFileSync(next, turns.map((t) => JSON.stringify(t)).join('\n') + '\n');
   renameSync(next, turnsFile(runDir));
+}
+
+/** Names the checkpoint taken when message `turn` ended. */
+export function setTurnEnd(runDir: string, turn: number, end: string): void {
+  rewriteTurn(runDir, turn, (t) => ({ ...t, end }));
+}
+
+/** Names the checkpoint taken before message `turn` was sent; it may land after the mark, in the background. */
+export function setTurnCp(runDir: string, turn: number, cp: string): void {
+  rewriteTurn(runDir, turn, (t) => ({ ...t, cp }));
 }
 
 /** Complete (newline-terminated) lines in a file; 0 when it does not exist. */

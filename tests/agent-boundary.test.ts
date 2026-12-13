@@ -107,6 +107,7 @@ describe('agent facade boundary', () => {
       'estimateInputTokens',
       'estimateTotalTokens',
       'takeCheckpoint',
+      'captureContents',
       'restoreCheckpoint',
       'checkpointProblem',
       'damagedCheckpoint',

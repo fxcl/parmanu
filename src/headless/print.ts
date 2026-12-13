@@ -98,6 +98,7 @@ export async function runPrint(o: PrintOptions): Promise<number> {
     } else line(result);
   } finally {
     await runtime.endSession('prompt_input_exit');
+    runtime.close();
     await mcp?.close();
   }
   return code;

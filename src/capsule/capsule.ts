@@ -1,8 +1,9 @@
+import { dirname, join, relative } from 'node:path';
 import { InfraError } from '../llm/client';
 import type { LLM, Message, ToolSchema } from '../llm/types';
 import type { Tool, ToolContext } from '../tools/types';
 import { StallDetector } from './guards';
-import { collapseOld, trimOutput } from './trim';
+import { collapseOld, spillName, spillOutput, trimOutput } from './trim';
 
 export interface Brief {
   system: string;
@@ -154,7 +155,12 @@ export async function runCapsule(o: CapsuleOptions): Promise<CapsuleResult> {
         out = `Error: ${(e as Error).message}`;
       }
     }
-    out = trimOutput(out, o.budget.toolOutputTokens ?? 2000);
+    out = trimOutput(out, o.budget.toolOutputTokens ?? 2000, (body) => {
+      // Filed beside the ledger (the run directory): gc of the run takes it with the session.
+      const dir = join(dirname(ctx.ledger.path), 'outputs');
+      const name = spillName(`${label}-t${turn}-${call.id}.txt`);
+      return spillOutput(dir, name, body, `${relative(ctx.root, join(dir, name)).replaceAll('\\', '/')}`);
+    });
     const madeEdit = ctx.edits.filter((e) => e.ok).length > okBefore;
     // Feedback on the same turn: a 27B turn costs ~45 s, so making the model ask for the test run halves its fix cycles.
     const check = madeEdit && o.afterEdit ? await o.afterEdit() : null;

@@ -28,8 +28,10 @@ import { OpenAIClient } from '../llm/client';
 import { type Profile, withEnvTemperature } from '../llm/profiles';
 import { keyFor, LevelLLM, listLocal, loadRegistry, makeClient, profileForModel, resolveModel, thinkingFor, unloadLocal, type Level, type ModelDef, type Registry } from '../models';
 import type { ImagePart, LLM } from '../llm/types';
+import { acquireSessionLock, type SessionLock } from '../sessions/lock';
 import { copyRun, readInfo, readTurns, type RunInfo, type TurnMark, writeInfo } from '../sessions/turns';
-import { closeTurn, markTurn, type OpenTurn } from './run-store';
+import { closeTurn, startMarkTurn, type OpenTurn } from './run-store';
+import { InfraError } from '../llm/client';
 import type { RestoreResult } from '../sessions/restore';
 import { restoreFiles, restorePreview, type RestoreHost, type RestorePreview } from './restore-ops';
 import { killAll } from '../tools/procs';
@@ -145,6 +147,10 @@ export class ChatRuntime implements ChatRuntimeApi {
   private pendingNote: string | null = null;
   /** The message whose turn is running, with the checkpoint taken before it: its end checkpoint is attached to it. */
   private openTurn: OpenTurn | null = null;
+  /** The open turn's background checkpoint; awaited before the turn is closed over. */
+  private openReady: Promise<OpenTurn | null> | null = null;
+  /** The cross-process lock on the open session: retargeted whenever the run changes, lifted on close. */
+  private lock: SessionLock | null = null;
   private level: Level;
   /** ANU_OUTPUT_STYLE or /output-style: added to the system prompt of the next session. */
   private style: OutputStyle | undefined;
@@ -195,6 +201,8 @@ export class ChatRuntime implements ChatRuntimeApi {
     }
     this.model = o.model;
     this.runId = o.runId ?? newRunId();
+    // One process per session: a second open (another terminal, headless beside the TUI) is refused here.
+    this.lock = acquireSessionLock(this.runDir());
     this.level = o.thinking ?? 'medium';
     const name = o.env.ANU_OUTPUT_STYLE;
     if (name) this.style = findStyle(discoverStyles(o.root, o.env), name);
@@ -317,15 +325,18 @@ export class ChatRuntime implements ChatRuntimeApi {
         return res;
       }
       this.turns++;
-      this.emit({ t: 'done', res: { ...res, summary: this.withKeyHint(res.summary) } });
+      // Person-facing copy only: the server's rejection text is appended here, never to `res` itself
+      // (afterTurn/hooks and any model-facing reuse keep the clean summary).
+      const shown = res.detail ? { ...res, summary: `${this.withKeyHint(res.summary)} Server said: ${res.detail}` } : { ...res, summary: this.withKeyHint(res.summary) };
+      this.emit({ t: 'done', res: shown });
       await this.afterTurn(res);
-      return res;
+      return shown;
     } catch (e) {
       this.emit({ t: 'error', message: this.withKeyHint((e as Error).message) });
       return null;
     } finally {
       // Before anything queued starts, which would be the next turn.
-      this.closeTurn();
+      await this.closeTurn();
       this.running = null;
       this.emit({ t: 'busy', busy: false });
       if (this.queuedModel) {
@@ -562,7 +573,7 @@ export class ChatRuntime implements ChatRuntimeApi {
     const profile = withEnvTemperature(profileForModel(r.model), o.env);
     const inner = o.makeLLM
       ? o.makeLLM(profile, baseUrl, apiKey)
-      : makeClient({ ...r.provider, baseUrl }, r.model, apiKey ?? null, profile, o.env);
+      : makeClient({ ...r.provider, baseUrl }, r.model, apiKey ?? null, profile, o.env, join(this.runDir(), 'calltrace'));
     if (inner instanceof OpenAIClient || inner instanceof AnthropicClient) inner.onDelta = (d) => this.emit({ t: 'delta', ...d });
     const llm = new AbortableLLM(new LevelLLM(inner, () => this.level));
     const ledger = new Ledger(join(this.runDir(), 'ledger.jsonl'));
@@ -811,7 +822,7 @@ export class ChatRuntime implements ChatRuntimeApi {
     const baseUrl = local ? o.baseUrl : r.provider.baseUrl;
     const apiKey = local ? o.apiKey : (keyFor(o.env, this.reg(), r.providerName) ?? undefined);
     const profile = withEnvTemperature(profileForModel(r.model), o.env);
-    const inner = o.makeLLM ? o.makeLLM(profile, baseUrl, apiKey) : makeClient({ ...r.provider, baseUrl }, r.model, apiKey ?? null, profile, o.env);
+    const inner = o.makeLLM ? o.makeLLM(profile, baseUrl, apiKey) : makeClient({ ...r.provider, baseUrl }, r.model, apiKey ?? null, profile, o.env, join(this.runDir(), 'calltrace'));
     const llm = new AbortableLLM(new LevelLLM(inner, () => this.level));
     return { llm, profile, think: thinkingFor(o.env, this.level, r.model), ...(r.model.contextWindow ? { window: r.model.contextWindow } : {}) };
   }
@@ -851,6 +862,19 @@ export class ChatRuntime implements ChatRuntimeApi {
     this.built = null;
   }
 
+  /**
+   * Moves the session lock to `runId`'s run directory. The new lock is taken before the old one is
+   * lifted, and callers switch `runId` only after this returns: a busy target throws with the
+   * current session (and its lock) still intact, instead of leaving the runtime pointing at a
+   * session another process owns while holding nothing.
+   */
+  private retargetLock(runId: string): void {
+    const next = acquireSessionLock(this.runDir(runId));
+    const prev = this.lock;
+    this.lock = next;
+    prev?.release();
+  }
+
   /** An MCP server connected again (/mcp reconnect): the next message is built with its tools. */
   mcpChanged(): void {
     this.idle('reconnect an MCP server');
@@ -885,7 +909,9 @@ export class ChatRuntime implements ChatRuntimeApi {
     void this.endSession('clear');
     this.changed = null;
     this.drop();
-    this.runId = newRunId();
+    const runId = newRunId();
+    this.retargetLock(runId);
+    this.runId = runId;
     this.turns = 0;
     this.emit({ t: 'session', runId: this.runId, model: this.model });
     this.loadTodos();
@@ -894,6 +920,7 @@ export class ChatRuntime implements ChatRuntimeApi {
   resume(runId: string): void {
     this.idle('resume');
     if (!existsSync(this.sessionPath(runId))) throw new Error(`no session in run ${runId}`);
+    this.retargetLock(runId);
     this.drop();
     this.runId = runId;
     this.turns = 0;
@@ -902,6 +929,8 @@ export class ChatRuntime implements ChatRuntimeApi {
   }
 
   close(): void {
+    this.lock?.release();
+    this.lock = null;
     this.drop();
     this.shells.killAll();
     void this.lsp?.close();
@@ -919,16 +948,30 @@ export class ChatRuntime implements ChatRuntimeApi {
 
   /** Leaves a turn mark (and a file checkpoint in a git repo) for the message about to be sent. */
   private mark(text: string): void {
-    this.openTurn = markTurn(this.o.root, this.runDir(), this.sessionPath(this.runId), text);
+    const started = startMarkTurn(this.o.root, this.runDir(), this.sessionPath(this.runId), text);
+    this.openTurn = started.open;
+    this.openReady = started.ready;
+    // Tools wait for the background snapshot (and fail closed without it); the request itself does not.
+    if (this.built) {
+      this.built.deps.beforeTools = started.attempted
+        ? async () => {
+            if (!(await started.ready)) throw new InfraError('the checkpoint taken before this message could not be read; refusing to run tools against it');
+          }
+        : undefined;
+    }
   }
 
   /** The files as the turn left them, so that undoing the message can tell its changes from the ones made since. */
-  private closeTurn(): void {
+  private async closeTurn(): Promise<void> {
+    // A turn that never reached its tools may still have the snapshot in flight; take its end checkpoint over it.
+    await this.openReady?.catch(() => null);
+    this.openReady = null;
     closeTurn(this.o.root, this.runDir(), this.openTurn);
     this.openTurn = null;
   }
 
   private switchTo(runId: string): void {
+    this.retargetLock(runId);
     this.drop();
     this.runId = runId;
     this.turns = 0;

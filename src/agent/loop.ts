@@ -1,9 +1,9 @@
 /** The loop: one agent run, from task to verified finish, with the guards around each turn. */
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { repoOverview } from '../brief/workingset';
-import { trimOutput } from '../capsule/trim';
+import { spillName, spillOutput, trimOutput } from '../capsule/trim';
 import type { RunResult, RunStatus } from '../run/types';
 import { changedFiles, fileAtRef, git, isRepo, snapshotBaseline } from '../git/git';
 import { Interrupted } from '../llm/abortable';
@@ -126,13 +126,17 @@ async function guarded(a: State): Promise<RunResult> {
       return result(a, 'stopped', false, 'Interrupted.');
     }
     if (e instanceof InfraError) {
-      a.deps.ledger.append('infra_error', { message: e.message });
+      // The server's own rejection text rides beside the summary (ledger + result.detail), never in
+      // it: summaries are shown to the model (subagent results), and server text must not reach it.
+      const detail = e instanceof RequestRejectedError && e.detail ? e.detail : undefined;
+      a.deps.ledger.append('infra_error', { message: e.message, ...(detail ? { detail } : {}) });
       if (e instanceof ContextOverflowError) {
         // Resuming would send the same prompt; only a smaller conversation or a larger window can help.
         const hint = a.overflowed ? 'It still does not fit after compacting' : 'The conversation does not fit the window the server serves';
         return result(a, 'infra_error', false, `${e.message}. ${hint}: give the server a larger context, or set ANU_CTX to the size it really serves. The session is saved.`);
       }
-      return result(a, 'infra_error', false, `${e.message}. The session is saved.`);
+      const failed = result(a, 'infra_error', false, `${e.message}. The session is saved.`);
+      return detail ? { ...failed, detail } : failed;
     }
     throw e;
   } finally {
@@ -304,6 +308,7 @@ async function loop(a: State): Promise<RunResult> {
     ...(a.race && signal ? { signal } : {}),
   });
 
+  let gated = false;
   while (a.turn < maxTurns) {
     const raced = await takeRace(a);
     if (raced) return raced;
@@ -331,18 +336,23 @@ async function loop(a: State): Promise<RunResult> {
         await compact(a, 'overflow');
         continue;
       }
-      // A 400/422 over pictures the endpoint refuses: send the same turn once without them. The stored
-      // session keeps the pictures; only what is sent changes, and the model is told in the harness facts.
-      if (
-        e instanceof RequestRejectedError &&
-        (e.status === 400 || e.status === 422) &&
-        !a.imagesDropped &&
-        a.session.messages.some((m) => m.images?.length)
-      ) {
-        a.imagesDropped = true;
-        deps.ledger.append('request_sanitized', { status: e.status, dropped: 'images', turn: a.turn });
-        a.turn--;
-        continue;
+      // A 400/422 is sanitized only on its own say-so. Pictures it refuses: send the same turn once without
+      // them, the stored session keeping them, the model told in the harness facts. Carried-over reasoning
+      // it refuses (the moved-endpoint signature case): the same turn once without any of it. A plain
+      // schema 400 names neither, so it changes nothing and ends the run below instead of eating a picture.
+      if (e instanceof RequestRejectedError && (e.status === 400 || e.status === 422)) {
+        if (e.kind === 'image' && !a.imagesDropped && a.session.messages.some((m) => m.images?.length)) {
+          a.imagesDropped = true;
+          deps.ledger.append('request_sanitized', { status: e.status, dropped: 'images', turn: a.turn });
+          a.turn--;
+          continue;
+        }
+        if (e.kind === 'reasoning' && !a.reasoningStripped) {
+          a.reasoningStripped = true;
+          deps.ledger.append('request_sanitized', { status: e.status, dropped: 'reasoning', turn: a.turn });
+          a.turn--;
+          continue;
+        }
       }
       throw e;
     }
@@ -366,6 +376,7 @@ async function loop(a: State): Promise<RunResult> {
       toolsHash: built.metadata.toolsHash,
       sections: built.metadata.sections,
       ...(r.cache ? { cached: r.cache.hit } : {}),
+      ...(r.usage.cost !== undefined ? { cost: r.usage.cost } : {}),
     });
     a.deep = false;
     if (r.content.trim()) a.lastTextTurn = a.turn;
@@ -409,7 +420,13 @@ async function loop(a: State): Promise<RunResult> {
       continue;
     }
     a.noCall = 0;
-    session.push({ role: 'assistant', content: r.content, toolCalls: r.toolCalls });
+    session.push({ role: 'assistant', content: r.content, toolCalls: r.toolCalls, ...(r.reasoningDetails !== undefined ? { reasoningDetails: r.reasoningDetails } : {}) });
+    // The background pre-turn checkpoint (chat) must have landed before any tool runs against the tree it
+    // snapshots; the first request already overlapped it, so this is normally already settled.
+    if (!gated) {
+      gated = true;
+      await a.deps.beforeTools?.();
+    }
 
     const diffBefore = diffNow(a);
     const outs = new Map<string, string>();
@@ -457,7 +474,15 @@ async function loop(a: State): Promise<RunResult> {
       if (!ok && (call.name === 'edit' || call.name === 'write')) a.lastEditFailed = true;
       if (!ok && (call.name === 'edit' || call.name === 'write')) a.deep = true;
       if (call.name === 'bash' && SHOWS_FAILURE.test(raw)) sawFailure = true;
-      outs.set(call.id, trimOutput(out, budget.toolOutput));
+      outs.set(
+        call.id,
+        trimOutput(out, budget.toolOutput, (body) => {
+          // Filed beside the session: the run's gc takes it with the session, and the model can read it back.
+          const dir = join(dirname(a.deps.sessionPath), 'outputs');
+          const name = spillName(`t${a.turn}_${call.id}.txt`);
+          return spillOutput(dir, name, body, relative(a.deps.root, join(dir, name)).replaceAll('\\', '/'));
+        }),
+      );
       oks.set(call.id, ok);
       deps.ledger.append('tool_call', { turn: a.turn, name: call.name, args: clip(call.args), ...(typeof call.args?.path === 'string' ? { path: call.args.path } : {}), ok, output: out.slice(0, 1500) });
     }

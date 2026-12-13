@@ -1,6 +1,6 @@
 import { isMode, MODE_LABEL, MODES } from '../perm/policy';
 import type { McpManager } from '../mcp/manager';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { type Env, globalSettingsPath, setSetting } from '../config/settings';
@@ -14,7 +14,7 @@ import { discoverStyles, findStyle } from '../resources/styles';
 import { doctor, formatChecks, probe } from '../doctor/doctor';
 import type { ChatRuntime } from '../runtime/chat';
 import type { RestorePreview } from '../runtime/restore-ops';
-import { exportHtml, exportJsonl, importJsonl } from '../sessions/export';
+import { exportHtml, exportJsonl, exportMarkdown, importJsonl } from '../sessions/export';
 import { listSessions, type SessionEntry, trashDir } from '../sessions/index';
 import type { RestoreChange, RestoreResult } from '../sessions/restore';
 import { shareGist } from '../sessions/share';
@@ -23,7 +23,9 @@ import { authPath, choicesFrom, formatCost, listLocal, loadRegistry, removeKey, 
 import { trustProject } from '../config/trust';
 import type { DialogResult, DialogSpec } from './dialog';
 import type { Tone } from './transcript';
-import { COMMANDS, HELP, INIT_PROMPT } from './command-defs';
+import { Session, takeCheckpoint } from '../agent/agent';
+import { changedFiles, git } from '../git/git';
+import { COMMANDS, HELP, INIT_PROMPT, REVIEW_PROMPT } from './command-defs';
 
 /** What a command can touch: the runtime, the screen, and where settings live. */
 export interface CommandHost {
@@ -55,8 +57,10 @@ export interface CommandHost {
   openFile?(path: string): boolean;
   /** /cost and /context: what the server counted in this session. */
   usage?(): { tokensIn: number; tokensOut: number; cost: number; ctxUsed?: number; window?: number };
-  /** /init: sends a message to the model as if the user typed it; shown is what the transcript shows. */
+  /** /init and /review: sends a message to the model as if the user typed it; shown is what the transcript shows. */
   submit?(text: string, shown: string): void;
+  /** /copy: puts text on the clipboard through the terminal (OSC 52 in the app). */
+  copy?(text: string): void;
   /** Slash commands from extensions: tried after the built-in ones. */
   extCommands?: Map<string, { description: string; run(arg: string): Promise<void> | void }>;
   /** /hooks: one line per hook command and per extension. */
@@ -180,6 +184,8 @@ function closestCommand(name: string): string | undefined {
  * Errors are shown as notes, never thrown.
  */
 export async function runCommand(input: string, host: CommandHost): Promise<boolean> {
+  // A leading space escapes command handling: " /foo" is sent to the model as literal text.
+  if (/^\s+\//.test(input)) return false;
   const m = /^\/(\S+)\s*([\s\S]*)$/.exec(input.trim());
   if (!m) return false;
   const name = m[1]!.toLowerCase();
@@ -193,6 +199,8 @@ export async function runCommand(input: string, host: CommandHost): Promise<bool
     }
     const near = closestCommand(name);
     host.note(near ? `Unknown command /${name}. Did you mean /${near}? /help lists them.` : `Unknown command /${name}. /help lists them.`, 'yellow');
+    // The mistyped text goes back in the input box, so fixing it costs one edit, not a retype.
+    host.setEditor(input.trim());
     return true;
   }
   try {
@@ -276,6 +284,53 @@ async function pickTurn(h: CommandHost, title: string): Promise<number | null> {
   const r = await h.pick({ title, options, initial: options.length - 1, filter: true });
   if (!r?.choice) return null;
   return options.indexOf(r.choice);
+}
+
+/** The assistant replies in this session, oldest first, as their text. */
+export function assistantReplies(h: CommandHost): string[] {
+  const path = join(h.runtime.runDir(), 'session.jsonl');
+  if (!existsSync(path)) return [];
+  try {
+    return Session.load(path)
+      .messages.filter((m) => m.role === 'assistant' && m.content.trim())
+      .map((m) => m.content);
+  } catch {
+    return [];
+  }
+}
+
+/** The fenced code blocks of a reply, without their fences or language tag. */
+export function fencedCodeBlocks(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/```[^\n`]*\n([\s\S]*?)(?:\n```|$)/g)) {
+    const body = m[1]!.replace(/\n$/, '');
+    if (body) out.push(body);
+  }
+  return out;
+}
+
+/** /diff all: the whole session's changes since the first message's checkpoint, as one patch. */
+function diffAll(h: CommandHost): void {
+  const turns = h.runtime.turnList();
+  const cpName = turns[0]?.cp;
+  if (!cpName) return h.note('No file checkpoint for the first message, so the whole session cannot be shown as a patch.');
+  let base = '';
+  try {
+    base = String(JSON.parse(readFileSync(join(h.runtime.runDir(), 'checkpoints', cpName), 'utf8')).base ?? '');
+  } catch {
+    return h.note('The first checkpoint cannot be read.');
+  }
+  if (!base) return h.note('The first checkpoint names no commit.');
+  const patch = takeCheckpoint(h.root, base).diff.trim();
+  const tracked = new Set(git(h.root, ['diff', '--name-only', base]).out.split('\n').filter(Boolean));
+  const untracked = changedFiles(h.root, base).filter((f) => !tracked.has(f));
+  if (!patch && !untracked.length) return h.note('The whole session has changed no files.');
+  const shown = patch.length > 30_000 ? `${patch.slice(0, 30_000)}\n… (cut; git diff ${base.slice(0, 8)} shows the rest)` : patch;
+  h.note(
+    [`Changes since the session began (${turns.length} messages):`, shown, untracked.length ? `New files:\n${untracked.map((f) => `  ${f}`).join('\n')}` : '']
+      .filter(Boolean)
+      .join('\n'),
+  );
 }
 
 const COMMAND_FNS: Record<string, (arg: string, h: CommandHost) => Promise<void> | void> = {
@@ -473,10 +528,10 @@ const COMMAND_FNS: Record<string, (arg: string, h: CommandHost) => Promise<void>
   },
   export(arg, h) {
     const [fmt = 'html', ...rest] = arg.split(/\s+/).filter(Boolean);
-    if (fmt !== 'html' && fmt !== 'jsonl') throw new Error('Usage: /export [html|jsonl] [path]');
+    if (fmt !== 'html' && fmt !== 'jsonl' && fmt !== 'md') throw new Error('Usage: /export [html|jsonl|md] [path]');
     const id = h.runtime.state().runId;
     const path = resolve(h.root, rest.join(' ') || `parmanu-${id}.${fmt}`);
-    writeFileSync(path, fmt === 'html' ? exportHtml(h.runtime.runDir()) : exportJsonl(h.runtime.runDir()));
+    writeFileSync(path, fmt === 'html' ? exportHtml(h.runtime.runDir()) : fmt === 'md' ? exportMarkdown(h.runtime.runDir()) : exportJsonl(h.runtime.runDir()));
     h.note(`Saved ${path}`);
   },
   import(arg, h) {
@@ -514,6 +569,7 @@ const COMMAND_FNS: Record<string, (arg: string, h: CommandHost) => Promise<void>
     );
   },
   diff(arg, h) {
+    if (arg.trim() === 'all') return diffAll(h);
     const turns = h.runtime.turnList();
     if (!turns.length) return h.note('No messages in this session yet.');
     const i = turns.length - 1;
@@ -636,6 +692,45 @@ const COMMAND_FNS: Record<string, (arg: string, h: CommandHost) => Promise<void>
         ? jobs.map((j) => `  ${j.id}  ${j.code === null ? 'running' : `exit ${j.code}`}  ${j.cmd}`).join('\n')
         : 'No background shells. The model starts them with bash_background.',
     );
+  },
+  async copy(arg, h) {
+    if (!h.copy) throw new Error('/copy works in the chat.');
+    const replies = assistantReplies(h);
+    if (!replies.length) return h.note('Nothing to copy yet.');
+    const a = arg.trim();
+    let text: string | undefined;
+    let what = 'the last reply';
+    if (a === 'code') {
+      const blocks = fencedCodeBlocks(replies.at(-1)!);
+      if (!blocks.length) return h.note('The last reply has no code blocks.');
+      if (blocks.length === 1) {
+        text = blocks[0];
+        what = 'the code block in the last reply';
+      } else {
+        const options = blocks.map((b, i) => `${i + 1}) ${b.split('\n')[0]!.slice(0, 60)}`);
+        const r = await h.pick({ title: 'Copy which code block?', options, initial: blocks.length - 1 });
+        if (!r?.choice) return;
+        text = blocks[options.indexOf(r.choice)];
+        what = 'the picked code block';
+      }
+    } else if (a) {
+      const n = Number(a);
+      if (!Number.isInteger(n) || n < 1) return h.note('Usage: /copy [N|code] — N counts back from the last reply (1 is the last).');
+      const idx = replies.length - n;
+      if (idx < 0) return h.note(`Only ${replies.length} ${replies.length === 1 ? 'reply' : 'replies'} to copy.`);
+      text = replies[idx];
+      what = n === 1 ? 'the last reply' : `the reply ${n} back`;
+    } else {
+      text = replies.at(-1);
+    }
+    if (text === undefined) return;
+    h.copy(text);
+    h.note(`Copied ${what} (${text.length} characters; if nothing pastes, the terminal does not allow clipboard writes).`);
+  },
+  review(_a, h) {
+    if (!h.submit) throw new Error('/review works in the chat.');
+    if (h.runtime.busy) throw new Error('Wait for the turn to end, then /review.');
+    h.submit(REVIEW_PROMPT, '/review');
   },
   init(_a, h) {
     if (!h.submit) throw new Error('/init works in the chat.');

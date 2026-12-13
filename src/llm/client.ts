@@ -1,7 +1,8 @@
-import { isContextOverflow, PAYMENT_REQUIRED } from './errors';
+import { classifyRejection, innermostErrorText, isContextOverflow, PAYMENT_REQUIRED, type RejectionKind } from './errors';
 import type { Profile } from './profiles';
 import { type Delta, readStream, StreamError } from './stream';
-import { bodyText, isConnectionRefused, isLoopbackUrl, networkFailure, retryAfterMs, RetryWaiter, retryWaitBudgetMs, shownUrl } from './transport';
+import type { WireTrace } from './calltrace';
+import { bodyText, ensureLoopbackProxyBypass, isConnectionRefused, isLoopbackUrl, networkFailure, retryAfterMs, RetryWaiter, retryWaitBudgetMs, shownUrl } from './transport';
 import { parseToolCallsFromText, uniqueCallIds } from './toolparse';
 import type { ChatRequest, ChatResult, LLM, Message, ToolCall, ToolSchema } from './types';
 
@@ -16,7 +17,15 @@ export class ContextOverflowError extends InfraError {}
  * typically pictures the endpoint refuses) from a wrong URL or model (404), which resending cannot fix.
  */
 export class RequestRejectedError extends InfraError {
-  constructor(message: string, readonly status: number) {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** What the rejection was about, from its own text: the loop sanitizes only on a named kind. */
+    readonly kind: RejectionKind = 'other',
+    /** The innermost server message, for the person reading the failure; never sent back to the model. */
+    readonly detail = '',
+  ) {
+    // The detail stays off the message: error messages are shown to the model, which must not read the server's text.
     super(message);
   }
 }
@@ -32,6 +41,8 @@ export interface ClientOptions {
   retryWaitMs?: number;
   /** Extra request headers (models.json provider headers, e.g. Azure's api-key). */
   headers?: Record<string, string>;
+  /** ANU_CALLTRACE=1: records each successful round trip's wire body and reply under the run directory. */
+  trace?: WireTrace;
 }
 
 function toWire(m: Message): Record<string, unknown> {
@@ -40,9 +51,11 @@ function toWire(m: Message): Record<string, unknown> {
     return {
       role: 'assistant',
       content: m.content || null,
-      tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } })),
+      ...(m.reasoningDetails !== undefined ? { reasoning_details: m.reasoningDetails } : {}),
+      tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) }, ...(c.extra ?? {}) })),
     };
   }
+  if (m.role === 'assistant' && m.reasoningDetails !== undefined) return { role: 'assistant', content: m.content, reasoning_details: m.reasoningDetails };
   return { role: m.role, content: withImages(m) };
 }
 
@@ -87,11 +100,12 @@ export class OpenAIClient implements LLM {
   }
 
   async chat(req: ChatRequest): Promise<ChatResult> {
-    const usage = { prompt: 0, completion: 0 };
+    const usage: { prompt: number; completion: number; cost?: number } = { prompt: 0, completion: 0 };
     for (;;) {
       const r = await this.once(req, req.maxTokens ?? this.maxOut);
       usage.prompt += r.usage.prompt;
       usage.completion += r.usage.completion;
+      if (r.usage.cost !== undefined) usage.cost = (usage.cost ?? 0) + r.usage.cost;
       const ceiling = this.o.profile.maxOutputCeiling;
       if (!r.truncated || req.maxTokens !== undefined || this.maxOut >= ceiling) return { ...r, usage };
       this.maxOut = Math.min(this.maxOut * 2, ceiling);
@@ -127,7 +141,12 @@ export class OpenAIClient implements LLM {
     let toolCalls: ToolCall[] = [];
     for (const tc of msg.tool_calls ?? []) {
       try {
-        toolCalls.push({ id: typeof tc.id === 'string' ? tc.id : '', name: tc.function.name, args: JSON.parse(tc.function.arguments || '{}') });
+        const extra: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(tc)) {
+          if (k === 'id' || k === 'type' || k === 'function' || k === 'index' || v === undefined) continue;
+          extra[k] = v;
+        }
+        toolCalls.push({ id: typeof tc.id === 'string' ? tc.id : '', name: tc.function.name, args: JSON.parse(tc.function.arguments || '{}'), ...(Object.keys(extra).length ? { extra } : {}) });
       } catch {
         parseFailures++;
       }
@@ -148,13 +167,20 @@ export class OpenAIClient implements LLM {
     const cut = choice.finish_reason === 'length';
     if (cut) toolCalls = [];
     const t = json?.timings;
+    const hitTokens = typeof json?.usage?.prompt_cache_hit_tokens === 'number' ? json.usage.prompt_cache_hit_tokens : undefined;
+    const cost = typeof json?.usage?.cost === 'number' ? json.usage.cost : undefined;
     return {
       content,
       toolCalls: uniqueCallIds(toolCalls),
       parseFailures,
       truncated: cut,
-      usage: { prompt: json?.usage?.prompt_tokens ?? 0, completion: json?.usage?.completion_tokens ?? 0 },
-      ...(t && typeof t.cache_n === 'number' ? { cache: { hit: t.cache_n, prompt: (t.prompt_n ?? 0) + t.cache_n } } : {}),
+      usage: { prompt: json?.usage?.prompt_tokens ?? 0, completion: json?.usage?.completion_tokens ?? 0, ...(cost !== undefined ? { cost } : {}) },
+      ...(t && typeof t.cache_n === 'number'
+        ? { cache: { hit: t.cache_n, prompt: (t.prompt_n ?? 0) + t.cache_n } }
+        : hitTokens !== undefined
+          ? { cache: { hit: hitTokens, prompt: json?.usage?.prompt_tokens ?? hitTokens } }
+          : {}),
+      ...(msg.reasoning_details !== undefined ? { reasoningDetails: msg.reasoning_details } : {}),
     };
   }
 
@@ -162,6 +188,7 @@ export class OpenAIClient implements LLM {
     const f = this.o.fetchFn ?? fetch;
     const retries = this.o.retries ?? 1;
     const backoff = this.o.backoffMs ?? 3000;
+    ensureLoopbackProxyBypass(this.o.baseUrl);
     const url = `${this.o.baseUrl.replace(/\/$/, '')}/chat/completions`;
     let lastErr = '';
     const limit = timeoutMs ?? this.o.profile.timeoutMs;
@@ -171,6 +198,9 @@ export class OpenAIClient implements LLM {
     // however many retries a remote failure would get.
     let localRefused = false;
     let afterMs: number | null = null;
+    /** A 200 that carried an error instead of a reply, classified: physical resends only, like any failure. */
+    let fakeKind: RejectionKind = 'other';
+    let fakeDetail = '';
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (signal?.aborted) break;
       attempts++;
@@ -179,13 +209,32 @@ export class OpenAIClient implements LLM {
         afterMs = null;
       }
       try {
+        const wire = this.onDelta ? { ...body, stream: true, ...(this.streamOptions ? { stream_options: { include_usage: true } } : {}) } : body;
         const res = await f(url, {
           method: 'POST',
           headers: { 'content-type': 'application/json', ...this.o.headers, ...(this.o.apiKey ? { authorization: `Bearer ${this.o.apiKey}` } : {}) },
-          body: JSON.stringify(this.onDelta ? { ...body, stream: true, ...(this.streamOptions ? { stream_options: { include_usage: true } } : {}) } : body),
+          body: JSON.stringify(wire),
           signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(limit)]) : AbortSignal.timeout(limit),
         });
-        if (res.ok) return this.onDelta ? await readStream(res, this.onDelta) : await res.json();
+        if (res.ok) {
+          if (this.onDelta) {
+            const streamed = await readStream(res, this.onDelta, { idleMs: Math.min(limit, 120_000) });
+            this.o.trace?.record(wire, streamed);
+            return streamed;
+          }
+          const json: any = await res.json().catch(() => null);
+          if (json && !json.error && Array.isArray(json.choices) && json.choices.length) {
+            this.o.trace?.record(wire, json);
+            return json;
+          }
+          // A 200 with an error body or no choices is a failed reply wearing a success status: retry it
+          // like any other failure instead of handing the loop an empty message to act on.
+          const errBody = json?.error ? JSON.stringify(json.error) : '';
+          fakeKind = classifyRejection(errBody);
+          fakeDetail = errBody ? innermostErrorText(errBody) : '';
+          lastErr = json?.error ? 'HTTP 200 with an error body' : 'HTTP 200 without choices';
+          continue;
+        }
         // The body is read only to tell the failures apart; an unreadable one still reports the status.
         const detail = res.status === 413 ? '' : await bodyText(res);
         if (res.status === 413 || isContextOverflow(detail, res.status)) {
@@ -209,11 +258,14 @@ export class OpenAIClient implements LLM {
               : res.status === 404
                 ? `${shownUrl(this.o.baseUrl)} has no chat/completions endpoint or does not serve the model ${this.o.profile.model}; check --base-url (it usually ends in /v1) and the model name`
                 : lastErr;
-          throw new RequestRejectedError(`LLM request rejected: ${rejected}`, res.status);
+          throw new RequestRejectedError(`LLM request rejected: ${rejected}`, res.status, classifyRejection(detail), detail ? innermostErrorText(detail) : '');
         }
         afterMs = retryAfterMs(res.headers);
       } catch (e) {
         if (e instanceof StreamError && e.overflow) throw new ContextOverflowError(`LLM request rejected: ${e.message} (reported mid-stream)`);
+        // A mid-stream error that names pictures or carried-over reasoning is a rejection of this shape,
+        // reported after the 200: the loop sanitizes and resends the turn once, as for an HTTP 400.
+        if (e instanceof StreamError && e.kind !== 'other') throw new RequestRejectedError('LLM request rejected: HTTP 400 (mid-stream)', 400, e.kind);
         if (e instanceof InfraError) throw e;
         if (isConnectionRefused(e) && isLoopbackUrl(this.o.baseUrl)) localRefused = true;
         // A failure inside the stream is already put into words; a network error is only a name and a code.
@@ -223,6 +275,7 @@ export class OpenAIClient implements LLM {
       }
       if (localRefused && attempts >= 3) break;
     }
+    if (fakeKind !== 'other') throw new RequestRejectedError('LLM request rejected: HTTP 400', 400, fakeKind, fakeDetail);
     throw new InfraError(`LLM request failed after ${attempts} attempts: ${lastErr}`);
   }
 }

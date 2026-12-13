@@ -27,7 +27,7 @@ bun run site:serve     # serve the website locally
 ## Layout
 - `src/cli.ts` — CLI entrypoint; `src/cli-options.ts` — option definitions and generated CLI reference.
 - `src/agent/` — agent loop, prompts, tools, checkpoints, and run control.
-- `src/tools/`, `src/tui/`, `src/session/`, `src/eval/` — tool implementations, terminal UI, persistence, and evaluation harness.
+- `src/tools/`, `src/tui/`, `src/sessions/` (run storage; `src/agent/session.ts` is the in-run message log), `src/eval/` — tool implementations, terminal UI, persistence, and evaluation harness.
 - `src/docs/embedded.ts` — imports docs as text and bundles them into the executable.
 - `tests/` — tests mirroring `src/`; keep new tests beside the relevant area.
 - `scripts/` — build, target, and release tooling; do not change release/install scripts casually.
@@ -43,3 +43,7 @@ bun run site:serve     # serve the website locally
 - Update user docs in the same change when behavior, flags, settings, or commands change.
 - Keep changes small and scoped. Features, refactors, and behavior changes need prior issue agreement.
 - Commit messages use lowercase present-tense `type(scope): what changed`; sign off with `git commit -s`.
+- An open session holds `<run>/session.lock` (0600, holder pid inside): a second `ChatRuntime` on the same run throws `SessionBusyError` until the first `close()`s or the holder dies (stale locks are reclaimed). Tests that reopen a run must close the previous runtime.
+- Automatic git calls always pass `-c core.fsmonitor=false` (also in `complete.ts`/`restore.ts`/eval spawns and host-shell `GIT_CONFIG_PARAMETERS`): a repo's own `.git/config` must never run a hook command just because parmanu looked at the tree before trust. New automatic git spawn sites must do the same.
+- Checkpoint restores refuse to write or remove inside a nested repository (a directory carrying its own `.git`): the `writeProblem` gate and `revertFiles` both check ancestors, not just the path string.
+- `ANU_CALLTRACE=1` records wire requests/replies under `<run>/calltrace/` (see `src/llm/calltrace.ts`); error bodies are classified in `src/llm/errors.ts` and never quoted into error messages. A 400/422 is sanitized only on its classified kind (`image` drops pictures, `reasoning` strips carried-over reasoning), never blanket.

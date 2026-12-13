@@ -77,7 +77,7 @@ export async function runShell(
   opts: { host?: boolean; exec?: string } = {},
 ): Promise<ShellResult> {
   const env = opts.host
-    ? { ...cleanEnv(), ANU_EXEC: '', GIT_CONFIG_PARAMETERS: "'core.autocrlf=false' 'core.safecrlf=false' 'core.quotepath=off'" }
+    ? { ...cleanEnv(), ANU_EXEC: '', GIT_CONFIG_PARAMETERS: "'core.autocrlf=false' 'core.safecrlf=false' 'core.quotepath=off' 'core.fsmonitor=false'" }
     : opts.exec !== undefined
       ? { ...cleanEnv(), ANU_EXEC: opts.exec }
       : cleanEnv();

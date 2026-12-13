@@ -1,4 +1,5 @@
 import { AnthropicClient } from '../llm/anthropic';
+import { WireTrace } from '../llm/calltrace';
 import { OpenAIClient } from '../llm/client';
 import { type Profile, profileFor } from '../llm/profiles';
 import type { LLM } from '../llm/types';
@@ -32,8 +33,10 @@ export function makeClient(
   key: string | null,
   profile: Profile,
   env: Record<string, string | undefined> = {},
+  traceDir?: string,
 ): LLM {
   const fetchFn = authFetch(provider, env);
+  const trace = traceDir && env.ANU_CALLTRACE === '1' ? new WireTrace(traceDir) : undefined;
   if (provider.api === 'anthropic-messages') {
     return new AnthropicClient({
       baseUrl: provider.baseUrl,
@@ -44,7 +47,8 @@ export function makeClient(
       temperature: profile.temperature,
       timeoutMs: profile.timeoutMs,
       ...(fetchFn ? { fetchFn } : {}),
+      ...(trace ? { trace } : {}),
     });
   }
-  return new OpenAIClient({ baseUrl: provider.baseUrl, apiKey: key ?? undefined, profile, headers: provider.headers, ...(fetchFn ? { fetchFn } : {}) });
+  return new OpenAIClient({ baseUrl: provider.baseUrl, apiKey: key ?? undefined, profile, headers: provider.headers, ...(fetchFn ? { fetchFn } : {}), ...(trace ? { trace } : {}) });
 }

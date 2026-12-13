@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IMAGE_MAX_BYTES, atImages, imageMime, toAttachment } from '../../src/tui/images';
+import { IMAGE_MAX_BYTES, atImages, imageMime, normalizeImageRef, readMacClipboard, toAttachment, toLocalPath } from '../../src/tui/images';
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10]);
@@ -37,5 +37,63 @@ describe('images', () => {
     expect(r.errors).toEqual(['@missing.gif: no such file', 'fake.jpg is not a PNG, JPEG, GIF or WebP image']);
     expect(atImages(`@${join(root, 'shot.png')}`, '/elsewhere').images).toHaveLength(1);
     expect(atImages('no pictures here', root)).toEqual({ images: [], errors: [] });
+  });
+});
+
+describe('image path spellings', () => {
+  test('normalizeImageRef folds narrow spaces, terminal escapes and quotes', () => {
+    expect(normalizeImageRef('shot\u202fPM.png')).toBe('shot PM.png');
+    expect(normalizeImageRef('a\u00a0b.png')).toBe('a b.png');
+    expect(normalizeImageRef('my\\ shot\\(1\\).png')).toBe('my shot(1).png');
+    expect(normalizeImageRef('"quoted name.png"')).toBe('quoted name.png');
+  });
+
+  test('toLocalPath maps a WSL path on Windows only', () => {
+    expect(toLocalPath('/mnt/c/Users/me/pic a.png', 'win32')).toBe('C:\\Users\\me\\pic a.png');
+    expect(toLocalPath('/mnt/c/Users/me/pic a.png', 'darwin')).toBe('/mnt/c/Users/me/pic a.png');
+    expect(toLocalPath('rel/pic.png', 'win32')).toBe('rel/pic.png');
+  });
+
+  test('atImages finds files whose names carry spaces, narrow spaces and escapes', () => {
+    const root = mkdtempSync(join(tmpdir(), 'parmanu-img2-'));
+    writeFileSync(join(root, 'plain name.png'), PNG);
+    writeFileSync(join(root, 'shot\u202fPM.png'), PNG);
+    expect(atImages('see @plain name.png here', root).images).toHaveLength(1);
+    expect(atImages('see @shot\u202fPM.png here', root).images).toHaveLength(1);
+    expect(atImages('see @plain\\ name.png here', root).images).toHaveLength(1);
+    // Typed with a plain space, the file on disk has the narrow one: the swapped spelling is tried too.
+    expect(atImages('see @shot PM.png here', root).images).toHaveLength(1);
+  });
+
+  test('the macOS clipboard falls back from PNGf to TIFF via conversion', () => {
+    const { mkdtempSync: mk, writeFileSync: wf, readFileSync: rf } = require('node:fs') as typeof import('node:fs');
+    const dir = mk(join(tmpdir(), 'parmanu-clip-test-'));
+    const seen: string[] = [];
+    const out = readMacClipboard({
+      dir,
+      osa: (script) => {
+        const file = /POSIX file "([^"]+)"/.exec(script)![1]!;
+        if (script.includes('PNGf')) { seen.push('PNGf'); return false; }
+        seen.push('TIFF');
+        wf(file, 'tiff-bytes');
+        return true;
+      },
+      convert: (from, to) => { expect(rf(from, 'utf8')).toBe('tiff-bytes'); wf(to, PNG); return true; },
+    });
+    expect(seen).toEqual(['PNGf', 'TIFF']);
+    expect(out).toEqual(PNG);
+    // And PNGf success short-circuits the fallback.
+    let converted = false;
+    const direct = readMacClipboard({
+      dir,
+      osa: (script) => {
+        const file = /POSIX file "([^"]+)"/.exec(script)![1]!;
+        wf(file, PNG);
+        return true;
+      },
+      convert: () => { converted = true; return false; },
+    });
+    expect(direct).toEqual(PNG);
+    expect(converted).toBe(false);
   });
 });

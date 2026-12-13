@@ -50,18 +50,107 @@ export function slashItems(token: string, commands: Array<{ name: string; help: 
   return q ? rank(all, q, 10).filter((i) => i.label.slice(1).startsWith(q[0]!)) : all;
 }
 
-/** The project's files (tracked and untracked, not ignored), forward slashes. Empty outside git. */
-export function listFiles(root: string): string[] {
-  const r = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 });
-  if (r.status !== 0) return [];
-  return r.stdout.split('\n').filter(Boolean);
+const SKIPPED_DIRS = new Set(['.git', '.anu', 'node_modules', 'dist', 'build', 'target', '__pycache__', '.venv', 'venv', '.tox', '.mypy_cache', '.pytest_cache']);
+
+/** A plain walk for directories git does not know (never initialised, or a plain folder): same shape, capped. */
+export function walkFiles(root: string, cap = 10_000): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, rel: string): void => {
+    if (out.length >= cap) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (out.length >= cap) return;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        if (!SKIPPED_DIRS.has(e.name)) walk(join(dir, e.name), r);
+      } else if (e.isFile()) out.push(r);
+    }
+  };
+  walk(root, '');
+  return out.sort();
 }
 
-/** `@path` completion: project files fuzzy-matched against what follows the '@'. */
+function defaultListFiles(root: string): string[] {
+  const r = spawnSync('git', ['-c', 'core.fsmonitor=false', 'ls-files', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 });
+  if (r.status === 0) return r.stdout.split('\n').filter(Boolean);
+  return walkFiles(root);
+}
+
+/** How long a file listing is trusted before @ completion asks again. */
+export const FILE_INDEX_TTL_MS = 15_000;
+
+/**
+ * The project's files (tracked and untracked, not ignored), forward slashes; a directory walk outside
+ * git. Listing spawns git, so it is cached for FILE_INDEX_TTL_MS and refreshed on expiry or on demand.
+ */
+export class FileIndex {
+  private cache: { at: number; files: string[] } | null = null;
+
+  constructor(
+    readonly root: string,
+    private opts: { ttlMs?: number; now?: () => number; list?: (root: string) => string[] } = {},
+  ) {}
+
+  files(): string[] {
+    const now = (this.opts.now ?? Date.now)();
+    if (this.cache && now - this.cache.at < (this.opts.ttlMs ?? FILE_INDEX_TTL_MS)) return this.cache.files;
+    const files = (this.opts.list ?? defaultListFiles)(this.root);
+    this.cache = { at: now, files };
+    return files;
+  }
+
+  refresh(): string[] {
+    this.cache = null;
+    return this.files();
+  }
+
+  /** Every directory holding a listed file, `src/` style, shallowest first. */
+  dirs(): string[] {
+    return dirsOf(this.files());
+  }
+}
+
+/** Every ancestor directory of the given files, forward slashes, trailing slash, shallowest first. */
+export function dirsOf(files: string[]): string[] {
+  const dirs = new Set<string>();
+  for (const f of files) {
+    const parts = f.split('/');
+    for (let i = 1; i < parts.length; i++) dirs.add(`${parts.slice(0, i).join('/')}/`);
+  }
+  return [...dirs].sort((a, b) => a.length - b.length || a.localeCompare(b));
+}
+
+const sharedIndexes = new Map<string, FileIndex>();
+
+/** The one cached index per root, shared by every completion surface so they cannot disagree. */
+export function fileIndexFor(root: string): FileIndex {
+  let ix = sharedIndexes.get(root);
+  if (!ix) {
+    ix = new FileIndex(root);
+    sharedIndexes.set(root, ix);
+  }
+  return ix;
+}
+
+/** The project's files through the shared cached index. */
+export function listFiles(root: string): string[] {
+  return fileIndexFor(root).files();
+}
+
+/** `@path` completion: project files and their directories fuzzy-matched against what follows the '@'.
+ * A directory's value has no trailing space, so completing it keeps typing inside it. */
 export function fileItems(token: string, files: string[]): Item[] {
   if (!token.startsWith('@')) return [];
   return rank(
-    files.map((f) => ({ label: f, value: `@${f} ` })),
+    [
+      ...files.map((f) => ({ label: f, value: `@${f} ` })),
+      ...dirsOf(files).map((d) => ({ label: d, value: `@${d}` })),
+    ],
     token.slice(1),
   );
 }

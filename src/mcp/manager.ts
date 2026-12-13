@@ -1,5 +1,6 @@
 import { type Tool, ToolError } from '../tools/types';
-import { contentText, HttpTransport, McpClient, type McpPrompt, type McpResource, type McpTool, StdioTransport, type Transport } from './client';
+import { join } from 'node:path';
+import { contentText, HttpTransport, McpClient, type McpPrompt, type McpResource, type McpTool, spillMedia, StdioTransport, type Transport } from './client';
 import type { McpServerConfig } from './config';
 
 export interface McpServerState {
@@ -217,7 +218,7 @@ export class McpManager {
     } catch (e) {
       throw e instanceof ToolError ? e : new ToolError(`MCP ${server}/${tool}: ${(e as Error).message}`);
     }
-    const text = contentText(r.content) || '(no output)';
+    const text = contentText(r.content, this.mediaDir()) || '(no output)';
     if (r.isError) throw new ToolError(text);
     return text;
   }
@@ -233,12 +234,21 @@ export class McpManager {
           description: `${p.description ?? `prompt from ${st.name}`}${args ? ` ${args}` : ''}`,
           run: async (arg) => {
             const msgs = await this.client(st.name).getPrompt(p.name, promptArgs(p, arg));
-            return msgs.map((m) => contentText([m.content])).filter(Boolean).join('\n\n');
+            return msgs.map((m) => contentText([m.content], this.mediaDir())).filter(Boolean).join('\n\n');
           },
         });
       }
     }
     return out;
+  }
+
+  private mediaDir(): string {
+    return join(this.o.root, '.anu', 'mcp-outputs');
+  }
+
+  private mediaNote(c: { blob?: string; data?: string; mimeType?: string; uri?: string }): string {
+    const filed = spillMedia(c.blob ?? c.data, c.mimeType, this.mediaDir());
+    return filed ? `[binary ${c.mimeType ?? 'data'} saved at ${filed}]` : `[binary ${c.mimeType ?? 'data'}, not shown]`;
   }
 
   /** "@server:uri" in a message: the resource's text is added below the message, so the model reads it. */
@@ -252,7 +262,7 @@ export class McpManager {
       const [server, uri] = [m[1]!, m[2]!];
       try {
         const contents = await this.client(server).readResource(uri);
-        const body = contents.map((c) => c.text ?? `[binary ${c.mimeType ?? 'data'}, not shown]`).join('\n');
+        const body = contents.map((c) => c.text ?? this.mediaNote(c)).join('\n');
         parts.push(`<resource server="${server}" uri="${uri}">\n${body}\n</resource>`);
       } catch (e) {
         parts.push(`<resource server="${server}" uri="${uri}">could not read it: ${(e as Error).message}</resource>`);

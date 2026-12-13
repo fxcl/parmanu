@@ -56,7 +56,7 @@ describe('AnthropicClient', () => {
     expect(heads.at(-1)!.get('anthropic-version')).toBe('2023-06-01');
     expect(b.model).toBe('claude-test');
     expect(b.system).toEqual([{ type: 'text', text: 'you are parmanu', cache_control: { type: 'ephemeral' } }]);
-    expect(b.messages).toEqual([{ role: 'user', content: 'fix it' }]);
+    expect(b.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: 'fix it', cache_control: { type: 'ephemeral' } }] }]);
     expect(b.tools).toEqual([{ name: 'read', description: 'read a file', input_schema: tools[0]!.parameters, cache_control: { type: 'ephemeral' } }]);
     expect(b.thinking).toEqual({ type: 'enabled', budget_tokens: 2048 });
     expect(b.max_tokens).toBeGreaterThan(2048);
@@ -80,7 +80,7 @@ describe('AnthropicClient', () => {
           { type: 'tool_use', id: 'tu_1', name: 'read', input: { path: 'a.ts' } },
         ],
       },
-      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: 'const a = 1' }, { type: 'text', text: 'and also' }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: 'const a = 1' }, { type: 'text', text: 'and also', cache_control: { type: 'ephemeral' } }] },
     ]);
   });
 
@@ -92,7 +92,7 @@ describe('AnthropicClient', () => {
         { role: 'tool', toolCallId: 'old', content: 'file not found', isError: true },
       ],
     });
-    expect(bodies.at(-1).messages[1].content).toEqual([{ type: 'tool_result', tool_use_id: 'old', content: 'file not found', is_error: true }]);
+    expect(bodies.at(-1).messages[1].content).toEqual([{ type: 'tool_result', tool_use_id: 'old', content: 'file not found', is_error: true, cache_control: { type: 'ephemeral' } }]);
   });
 
   test('thinking is off for think:false, and when a tool-use turn lost its thinking blocks (a resumed session)', async () => {
@@ -212,9 +212,58 @@ describe('AnthropicClient', () => {
         role: 'user',
         content: [
           { type: 'text', text: 'what is this?' },
-          { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/4AAQ' } },
+          { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/4AAQ' }, cache_control: { type: 'ephemeral' } },
         ],
       },
     ]);
+
+  });
+
+  test('unsendable thinking residue is cleaned, cache breakpoints stay within budget, and stripReasoning sends none', async () => {
+    queue.push({
+      body: {
+        content: [
+          { type: 'thinking', thinking: 'unsigned residue' },
+          { type: 'redacted_thinking', data: '' },
+          { type: 'thinking', thinking: 'unsigned too', signature: '' },
+          { type: 'thinking', thinking: 'valid plan', signature: 'sig-ok' },
+          { type: 'text', text: '' },
+          { type: 'tool_use', id: 'tu_9', name: 'read', input: { path: 'a.ts' } },
+        ],
+        stop_reason: 'tool_use',
+        usage: { input_tokens: 10, output_tokens: 5 },
+      },
+    });
+    const c = client();
+    const first = await c.chat({ messages: [{ role: 'user', content: 'fix it' }], tools, thinkBudget: 2048 });
+    queue.push({ body: { content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: { input_tokens: 3, output_tokens: 1 } } });
+    await c.chat({
+      messages: [
+        { role: 'user', content: 'fix it' },
+        { role: 'assistant', content: '', toolCalls: first.toolCalls },
+        { role: 'tool', toolCallId: 'tu_9', content: 'const a = 1' },
+      ],
+      tools,
+      thinkBudget: 2048,
+    });
+    const sent = bodies.at(-1);
+    expect(sent.messages[1].content).toEqual([
+      { type: 'thinking', thinking: 'valid plan', signature: 'sig-ok' },
+      { type: 'tool_use', id: 'tu_9', name: 'read', input: { path: 'a.ts' } },
+    ]);
+    const breaks = JSON.stringify(sent).match(/cache_control/g) ?? [];
+    expect(breaks.length).toBeLessThanOrEqual(4);
+    expect(breaks.length).toBe(2); // no system message here: last tool + last message block
+    queue.push({ body: { content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: { input_tokens: 3, output_tokens: 1 } } });
+    await c.chat({
+      messages: [
+        { role: 'user', content: 'fix it' },
+        { role: 'assistant', content: '', toolCalls: first.toolCalls },
+        { role: 'tool', toolCallId: 'tu_9', content: 'const a = 1' },
+      ],
+      tools,
+      stripReasoning: true,
+    });
+    expect(bodies.at(-1).messages[1].content).toEqual([{ type: 'tool_use', id: 'tu_9', name: 'read', input: { path: 'a.ts' } }]);
   });
 });

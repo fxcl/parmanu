@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { contentText, HttpTransport, McpClient, sseData, StdioTransport, type Transport } from '../../src/mcp/client';
+import { contentText, HttpTransport, McpClient, spillMedia, sseData, StdioTransport, type Transport } from '../../src/mcp/client';
 import { handle } from '../helpers/mcp-server';
 
 const SERVER = join(import.meta.dir, '..', 'helpers', 'mcp-server.ts');
@@ -180,5 +180,44 @@ describe('MCP client', () => {
     } finally {
       server.stop(true);
     }
+  });
+});
+
+describe('rich media results', () => {
+  const pngB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]).toString('base64');
+
+  test('image and audio parts are filed and only their path reaches the model', () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'parmanu-mcp-media-')), 'out');
+    const text = contentText(
+      [
+        { type: 'text', text: 'here:' },
+        { type: 'image', mimeType: 'image/png', data: pngB64 },
+        { type: 'audio', mimeType: 'audio/mpeg', data: Buffer.from('sound').toString('base64') },
+      ],
+      dir,
+    );
+    expect(text).not.toContain(pngB64);
+    const pngPath = /saved at (\S+\.png)/.exec(text)![1]!;
+    expect(readFileSync(pngPath)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+    expect(statSync(pngPath).mode & 0o777).toBe(0o600);
+    expect(text).toContain('.mp3]');
+    // The same payload files to the same content-addressed name.
+    expect(spillMedia(pngB64, 'image/png', dir)).toBe(pngPath);
+  });
+
+  test('unknown types, empty and oversized payloads fall back to the note, never the bytes', () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'parmanu-mcp-media-')), 'out');
+    expect(spillMedia(pngB64, 'application/x-msdownload', dir)).toBeNull();
+    expect(spillMedia('', 'image/png', dir)).toBeNull();
+    expect(spillMedia(Buffer.alloc(11 * 1024 * 1024).toString('base64'), 'image/png', dir)).toBeNull();
+    expect(contentText([{ type: 'image', mimeType: 'image/png', data: pngB64 }])).toBe('[image image/png, not shown]');
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test('a binary resource blob is filed the same way', () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'parmanu-mcp-media-')), 'out');
+    const text = contentText([{ type: 'resource', resource: { uri: 'file:///x.png', blob: pngB64, mimeType: 'image/png' } }], dir);
+    expect(text).toContain('saved at');
+    expect(text).not.toContain(pngB64);
   });
 });

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { settingsHome } from '../config/settings';
+import { isSessionLocked, lockHolder, SessionBusyError } from './lock';
 import { readInfo, readTurns } from './turns';
 
 type Env = Record<string, string | undefined>;
@@ -114,6 +115,7 @@ export function resolveSession(env: Env, ref: string): { runsDir: string; id: st
 export function removeSession(env: Env, id: string, trash: (path: string) => void = trashDir): void {
   const hit = listSessions(env).find((s) => s.id === id);
   if (!hit) throw new Error(`no session ${id}`);
+  if (isSessionLocked(hit.dir)) throw new SessionBusyError(hit.dir, lockHolder(hit.dir));
   trash(hit.dir);
 }
 

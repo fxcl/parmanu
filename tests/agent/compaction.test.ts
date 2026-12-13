@@ -197,33 +197,62 @@ describe('compaction', () => {
     expect(session.messages).toHaveLength(2);
   });
 
-  test('a summary reply that tries to call a tool is rejected and the conversation is kept as it was', async () => {
+  const toolCalling: ChatResult = { content: 'partial note', toolCalls: [{ id: 'x', name: 'read', args: { path: 'a' } }], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+  const blank: ChatResult = { content: '   ', toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+
+  test('a summary reply that tries to call a tool is asked for again without tools, then rejected if it still does: the conversation is kept', async () => {
     const messages = compacted(NOTE, 10);
-    const { session, ledger } = await compactOnce(32_768, messages, async () => ({
-      content: 'partial note',
-      toolCalls: [{ id: 'x', name: 'read', args: { path: 'a' } }],
-      parseFailures: 0,
-      usage: { prompt: 0, completion: 5 },
-    }));
+    const { asks, session, ledger } = await compactOnce(32_768, messages, async () => toolCalling);
+    expect(asks.length).toBe(2);
+    expect(asks[0]!.tools?.length).toBeGreaterThan(0);
+    expect(asks[1]!.tools).toBeUndefined();
     // A manual compaction whose note cannot be written discards nothing: the original head, previous note
     // included, is still exactly the conversation the next step would have continued from.
     expect(session.messages).toEqual(messages);
     expect(session.compactions).toBe(0);
-    expect(ledger.ofType('compact_failed').filter((r) => r.reason === 'tool_calls').length).toBe(1);
+    const failed = ledger.ofType('compact_failed').filter((r) => r.reason === 'tool_calls');
+    expect(failed.map((r) => r.retried)).toEqual([true, undefined]);
     expect(ledger.ofType('compact_start').length).toBe(1);
   });
 
-  test('an empty summary reply is rejected the same way', async () => {
+  test('asked again without tools, the reply is a note and the conversation is compacted onto it', async () => {
     const messages = compacted(NOTE, 10);
-    const { session, ledger } = await compactOnce(32_768, messages, async () => ({
-      content: '   ',
-      toolCalls: [],
-      parseFailures: 0,
-      usage: { prompt: 0, completion: 5 },
-    }));
+    const replies = [toolCalling, NEW_NOTE];
+    const { asks, session } = await compactOnce(32_768, messages, async () => replies.shift()!);
+    expect(asks.length).toBe(2);
+    expect(asks[1]!.tools).toBeUndefined();
+    expect(asks[1]!.messages).toEqual(asks[0]!.messages);
+    expect(session.compactions).toBe(1);
+    expect(session.messages[1]!.content).toContain('new note');
+  });
+
+  test('an automatic compaction whose note cannot be written, with tools or without, is remembered so it is not retried every turn', async () => {
+    let calls = 0;
+    const { state, ledger } = await compactOnce(32_768, compacted(NOTE, 10), async () => {
+      calls++;
+      return toolCalling;
+    }, 'soft');
+    expect(calls).toBe(2);
+    expect(state.compactBlocked).toBe(true);
+    await maybeCompact(state, 'soft', estimateTurnRequest(state, {}));
+    await maybeCompact(state, 'hard', estimateTurnRequest(state, {}));
+    expect(calls).toBe(2);
+    expect(ledger.ofType('compact_start').length).toBe(1);
+  });
+
+  test('a manual compaction whose note cannot be written is not remembered: the person may ask again', async () => {
+    const { state } = await compactOnce(32_768, compacted(NOTE, 10), async () => toolCalling);
+    expect(state.compactBlocked).toBe(false);
+  });
+
+  test('an empty summary reply is handled the same way', async () => {
+    const messages = compacted(NOTE, 10);
+    const { asks, session, ledger } = await compactOnce(32_768, messages, async () => blank);
+    expect(asks.length).toBe(2);
+    expect(asks[1]!.tools).toBeUndefined();
     expect(session.messages).toEqual(messages);
     expect(session.compactions).toBe(0);
-    expect(ledger.ofType('compact_failed').filter((r) => r.reason === 'empty').length).toBe(1);
+    expect(ledger.ofType('compact_failed').filter((r) => r.reason === 'empty').map((r) => r.retried)).toEqual([true, undefined]);
   });
 
   test('an overflow compaction still falls back to the previous note when no summary can be written', async () => {
@@ -238,7 +267,8 @@ describe('compaction', () => {
     expect(text).toContain(NOTE);
     expect(text).not.toContain('partial note');
     expect(session.compactions).toBe(1);
-    expect(ledger.ofType('compact_failed').length).toBe(1);
+    // Both requests for the note were refused: the first is recorded as retried, the second as the failure.
+    expect(ledger.ofType('compact_failed').length).toBe(2);
   });
 
   test('a cut inside the current turn summarizes the older history and the turn prefix separately', async () => {

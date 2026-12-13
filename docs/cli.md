@@ -23,7 +23,7 @@ Every command and flag of `anu` (and `parmanu`, the same program). `anu --help` 
 | `anu list` | the installed packages |
 | `anu marketplace add <source> \| list \| update [name] \| remove <name>` | Claude Code plugin marketplaces |
 | `anu learn [show \| approve <name> \| reject <name>]` | skills learned from past sessions' ledgers, for you to approve |
-| `anu export <id\|dir> [--html \| --jsonl] [-o <file>]` | save a session as a web page or a JSONL export |
+| `anu export <id\|dir> [--html \| --jsonl \| --md] [-o <file>]` | save a session as a web page, a JSONL export or Markdown |
 | `anu import <file>` | import a JSONL export into this repo |
 | `anu gc [--days <n>] [--dry-run \| --yes]` | recycle sessions untouched for at least n days (default 30); dry run unless --yes |
 | `anu stats [--days <n>]` | token use, compactions and outcomes of this machine's own sessions (default: last 7 days) |
@@ -96,6 +96,7 @@ Every command and flag of `anu` (and `parmanu`, the same program). `anu --help` 
 | `--yes` | with `anu gc`, move the old sessions to the recycle bin |
 | `--html` | with `anu export`, write a web page |
 | `--jsonl` | with `anu export`, write a JSONL export |
+| `--md` | with `anu export`, write a Markdown export |
 | `-o, --output <file>` | with `anu export`, the file to write |
 | `-v, --version` | print the version |
 | `-h, --help` | print the usage |

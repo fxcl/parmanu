@@ -21,15 +21,17 @@ export const COMMANDS: Command[] = [
   { name: 'fork', help: 'a new session from before an earlier message' },
   { name: 'clone', help: 'a copy of this session to try something else' },
   { name: 'compact', help: 'compact the conversation now: /compact [focus]' },
-  { name: 'export', help: 'save this session: /export [html|jsonl] [path]' },
+  { name: 'export', help: 'save this session: /export [html|jsonl|md] [path]' },
   { name: 'import', help: 'open an exported session: /import <path>' },
   { name: 'share', help: 'upload this session as a secret GitHub gist' },
   { name: 'ledger', help: "this session's progress log" },
-  { name: 'diff', help: 'files the last message changed: /diff [path]' },
+  { name: 'diff', help: 'files the last message changed: /diff [path]; /diff all shows the whole session as a patch' },
+  { name: 'copy', help: 'copy a reply to the clipboard: /copy [N|code] (N counts back from the last reply)' },
   { name: 'context', help: 'what fills the context window: system prompt, tools, messages, memory files' },
   { name: 'cost', help: 'tokens and cost of this session' },
   { name: 'doctor', help: 'check the install, git, bash, settings, the model server and MCP' },
   { name: 'init', help: 'ask the model to write an AGENTS.md for this project' },
+  { name: 'review', help: 'ask the model to review the uncommitted changes, read-only' },
   { name: 'learn', help: 'skills learned from past sessions: show, approve or reject them' },
   { name: 'bashes', help: 'the shells the model left running; /bashes kill <id> stops one' },
   { name: 'output-style', help: 'how the model answers: default, explanatory, learning or your own; /output-style [name]' },
@@ -70,4 +72,12 @@ export const INIT_PROMPT = [
   'Cover what the project is, the exact commands to build, run and test it, the layout of the main directories,',
   'and the conventions a newcomer would get wrong. Keep it under 60 lines.',
   'If AGENTS.md or CLAUDE.md already exists, improve that file instead of starting over, and keep what is still true.',
+].join(' ');
+
+/** /review's message: a read-only pass over what is not committed yet. */
+export const REVIEW_PROMPT = [
+  'Review the uncommitted changes in this repository: `git diff` and `git diff --staged`, plus any untracked files that belong with them.',
+  'Read-only: do not edit, create or delete any file, and do not run anything that changes state.',
+  'Report bugs, risks and missing tests, most important first, each finding with its file and line and the concrete failure it could cause.',
+  'If there are no uncommitted changes, say so in one line. Keep it under 40 lines.',
 ].join(' ');

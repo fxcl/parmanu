@@ -1,4 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { killTree } from '../tools/procs';
 import { VERSION } from '../version';
 
@@ -363,14 +366,65 @@ export class McpClient {
   }
 }
 
-/** The text of tool-result or prompt content; images and binary resources become a short note. */
-export function contentText(parts: McpContent[]): string {
+const MEDIA_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/svg+xml': 'svg',
+  'image/bmp': 'bmp',
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/wave': 'wav',
+  'audio/ogg': 'ogg',
+  'audio/flac': 'flac',
+};
+
+/** Rich media an MCP server returns is filed, never inlined: base64 in the context would crowd out the work. */
+export const MCP_MEDIA_MAX_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Writes one base64 media payload under `dir` (0600) under a content-hash name, when its MIME type is a
+ * known media type and it fits; returns the path, or null (unknown type, empty, or over the cap).
+ */
+export function spillMedia(data: string | undefined, mimeType: string | undefined, dir: string): string | null {
+  const ext = MEDIA_EXT[(mimeType ?? '').toLowerCase()];
+  if (!ext || !data) return null;
+  const bytes = Buffer.from(data, 'base64');
+  if (!bytes.length || bytes.length > MCP_MEDIA_MAX_BYTES) return null;
+  try {
+    mkdirSync(dir, { recursive: true });
+    const name = `mcp-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.${ext}`;
+    const path = join(dir, name);
+    writeFileSync(path, bytes, { mode: 0o600 });
+    return path;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The text of tool-result or prompt content. With `spillDir`, image/audio/binary parts are written there
+ * and only their path reaches the caller; without it (or when they cannot be filed) they become a note.
+ */
+export function contentText(parts: McpContent[], spillDir?: string): string {
   return parts
     .map((c) => {
       if (c.type === 'text') return c.text ?? '';
-      if (c.type === 'resource' && c.resource) return c.resource.text ?? `[binary resource ${c.resource.uri}${c.resource.mimeType ? `, ${c.resource.mimeType}` : ''}]`;
+      if (c.type === 'resource' && c.resource) {
+        if (c.resource.text) return c.resource.text;
+        const filed = spillDir ? spillMedia(c.resource.blob, c.resource.mimeType, spillDir) : null;
+        return filed
+          ? `[binary resource ${c.resource.uri} saved at ${filed}]`
+          : `[binary resource ${c.resource.uri}${c.resource.mimeType ? `, ${c.resource.mimeType}` : ''}]`;
+      }
       if (c.type === 'resource_link') return `[resource ${c.uri ?? ''}]`;
-      if (c.type === 'image' || c.type === 'audio') return `[${c.type}${c.mimeType ? ` ${c.mimeType}` : ''}, not shown]`;
+      if (c.type === 'image' || c.type === 'audio') {
+        const filed = spillDir ? spillMedia(c.data, c.mimeType, spillDir) : null;
+        return filed ? `[${c.type}${c.mimeType ? ` ${c.mimeType}` : ''} saved at ${filed}]` : `[${c.type}${c.mimeType ? ` ${c.mimeType}` : ''}, not shown]`;
+      }
       return `[${c.type} content]`;
     })
     .filter(Boolean)

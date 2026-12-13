@@ -4,6 +4,9 @@ export interface ToolCall {
   id: string;
   name: string;
   args: Record<string, unknown>;
+  /** Vendor fields the endpoint attached to this call (e.g. Gemini's extra_content thought signature):
+   * replayed verbatim on the next request, because dropping them makes the next call a 400 there. */
+  extra?: Record<string, unknown>;
 }
 
 /** An image sent with a user message: its MIME type and the file's bytes in base64. */
@@ -21,6 +24,8 @@ export interface Message {
   isError?: boolean;
   /** Only on user messages the chat sends with pictures; unset everywhere else, so other requests are unchanged. */
   images?: ImagePart[];
+  /** Vendor reasoning details attached to an assistant reply, replayed verbatim where the endpoint expects them. */
+  reasoningDetails?: unknown;
 }
 
 export interface ToolSchema {
@@ -48,17 +53,22 @@ export interface ChatRequest {
   timeoutMs?: number;
   /** Replaces the default end-of-thinking message, for requests whose answer is not a tool call (race samples). */
   budgetMessage?: string;
+  /** Send without any carried-over reasoning (thinking blocks, vendor reasoning details): set after the
+   * endpoint rejected a request over reasoning it cannot read, the usual sign of a moved endpoint/model. */
+  stripReasoning?: boolean;
 }
 
 export interface ChatResult {
   content: string;
   toolCalls: ToolCall[];
-  usage: { prompt: number; completion: number };
+  usage: { prompt: number; completion: number; cost?: number };
   parseFailures: number;
   /** The reply stopped at the output limit and carries no tool call. */
   truncated?: boolean;
   /** Prompt tokens served from llama-server's prefix cache, when the server reports timings. */
   cache?: { hit: number; prompt: number };
+  /** Vendor reasoning details from the reply, to store on the assistant message and replay. */
+  reasoningDetails?: unknown;
 }
 
 export interface LLM {

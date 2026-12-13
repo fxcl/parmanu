@@ -4,10 +4,12 @@ import { IGNORED } from '../tools/walk';
 
 /**
  * Runs git with byte-exact settings: no CRLF conversion (so snapshots and reverts restore files exactly,
- * and Windows "LF will be replaced by CRLF" warnings never appear) and stderr kept out of `out`.
+ * and Windows "LF will be replaced by CRLF" warnings never appear) and stderr kept out of `out`. The repo's
+ * own core.fsmonitor is disabled too: automatic calls run before any trust decision, so a configured hook
+ * command must never execute just because the directory was opened.
  */
 export function git(root: string, args: string[]): { code: number; out: string; err: string } {
-  const p = Bun.spawnSync(['git', '-c', 'core.quotepath=off', '-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', ...args], {
+  const p = Bun.spawnSync(['git', '-c', 'core.quotepath=off', '-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', '-c', 'core.fsmonitor=false', ...args], {
     cwd: root,
     stdout: 'pipe',
     stderr: 'pipe',
@@ -76,9 +78,23 @@ export function fileHashes(root: string, paths: string[]): Map<string, string> {
   return m;
 }
 
+/**
+ * Whether a path sits in a nested repository: itself or any ancestor below the root carries its own .git
+ * (a directory for a clone, a file for a submodule). The outer repo captured only a gitlink for such a
+ * tree, so deleting inside it would lose history nothing here can restore.
+ */
+export function inNestedRepo(root: string, p: string): boolean {
+  const parts = p.replaceAll('\\', '/').split('/').filter((x) => x && x !== '.');
+  for (let i = 1; i <= parts.length; i++) {
+    if (existsSync(join(root, ...parts.slice(0, i), '.git'))) return true;
+  }
+  return false;
+}
+
 export function revertFiles(root: string, base: string, paths: string[]): void {
   for (const p of paths) {
     if (fileAtRef(root, base, p) !== null) git(root, ['checkout', base, '--', p]);
-    else rmSync(join(root, p), { force: true });
+    else if (!inNestedRepo(root, p)) rmSync(join(root, p), { force: true });
+    // A file the base never had, inside a nested repository, is left alone: it is not the outer repo's to delete.
   }
 }

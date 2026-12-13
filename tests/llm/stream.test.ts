@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { ContextOverflowError, InfraError, OpenAIClient } from '../../src/llm/client';
+import { ContextOverflowError, InfraError, OpenAIClient, RequestRejectedError } from '../../src/llm/client';
 import { profileFor } from '../../src/llm/profiles';
+import { readStream } from '../../src/llm/stream';
 
 const sse = (events: unknown[]) =>
   new Response(`${events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('')}data: [DONE]\n\n`, {
@@ -59,6 +60,26 @@ describe('streaming', () => {
     expect(sent.stream).toBeUndefined();
     expect(r.content).toBe('ok');
   });
+  test('vendor fields on streamed tool calls and reasoning details survive the merge', async () => {
+    const fetchFn = (async () =>
+      sse([
+        { choices: [{ delta: { reasoning_details: [{ type: 'reasoning.text', text: 'plan' }], tool_calls: [{ index: 0, id: 'c1', function: { name: 'read', arguments: '{"path":"a.js"}' }, extra_content: { google: { thought_signature: 'sig-9' } } }] }, finish_reason: 'tool_calls' }] },
+      ])) as unknown as typeof fetch;
+    const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('fake-model'), fetchFn });
+    c.onDelta = () => {};
+    const r = await c.chat({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 100 });
+    expect(r.toolCalls[0]!.extra).toEqual({ extra_content: { google: { thought_signature: 'sig-9' } } });
+    expect(r.reasoningDetails).toEqual([{ type: 'reasoning.text', text: 'plan' }]);
+  });
+
+  test('a mid-stream error naming pictures rejects as a classified 400 instead of a generic failure', async () => {
+    const { c, calls } = streaming(() => raw('data: {"error":{"code":"invalid_image","message":"image input is not supported by this model"}}\n\ndata: [DONE]\n\n'));
+    const err = await ask(c).catch((e) => e);
+    expect(err).toBeInstanceOf(RequestRejectedError);
+    expect((err as RequestRejectedError).kind).toBe('image');
+    expect(calls.n).toBe(1);
+  });
+
 });
 
 const raw = (text: string) => new Response(text, { headers: { 'content-type': 'text/event-stream' } });
@@ -154,5 +175,49 @@ describe('stream_options', () => {
     const err = await ask(c).catch((e) => e);
     expect(err).toBeInstanceOf(InfraError);
     expect(calls.n).toBe(1);
+  });
+});
+
+describe('stream idle stalls', () => {
+  const enc = new TextEncoder();
+  const streamOf = (chunks: Array<{ at: number; text: string }>, closeAt?: number) =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          for (const { at, text } of chunks) setTimeout(() => { try { c.enqueue(enc.encode(text)); } catch { /* closed */ } }, at);
+          if (closeAt !== undefined) setTimeout(() => { try { c.close(); } catch { /* closed */ } }, closeAt);
+        },
+      }),
+    );
+
+  test('silence stalls at the idle budget', async () => {
+    const t0 = Date.now();
+    const err = await readStream(streamOf([]), () => {}, { idleMs: 30 }).then(() => null, (e) => e);
+    expect(String(err.message)).toContain('stalled');
+    expect(Date.now() - t0).toBeLessThan(110);
+  });
+
+  test('SSE keep-alive comments buy four times the idle budget, not immortality', async () => {
+    const t0 = Date.now();
+    const err = await readStream(streamOf([{ at: 0, text: ': ping\n\n' }]), () => {}, { idleMs: 30 }).then(() => null, (e) => e);
+    expect(String(err.message)).toContain('stalled');
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(105);
+  });
+
+  test('real data resets the idle clock', async () => {
+    const data = (s: string) => `data: {"choices":[{"delta":{"content":"${s}"}}]}\n\n`;
+    const out = await readStream(
+      streamOf(
+        [
+          { at: 20, text: data('a') },
+          { at: 45, text: data('b') },
+          { at: 70, text: 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n' },
+        ],
+        75,
+      ),
+      () => {},
+      { idleMs: 35 },
+    );
+    expect(out.choices[0].message.content).toBe('ab');
   });
 });

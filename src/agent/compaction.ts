@@ -3,7 +3,7 @@
 import { repoOverview } from '../brief/workingset';
 import { Interrupted } from '../llm/abortable';
 import { ContextOverflowError, InfraError } from '../llm/client';
-import type { ChatRequest, Message } from '../llm/types';
+import type { ChatRequest, ChatResult, Message } from '../llm/types';
 import { relative } from 'node:path';
 import { estimate, prepareCompaction, shrinkToolResults, type Session } from './session';
 import { COMPACT_REQUEST, SPLIT_COMPACT_REQUEST, taskMessage } from './prompt';
@@ -87,9 +87,10 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
   const est = (ms: Message[]) => ms.reduce((n, m) => n + estimate(m), 0);
   const tools = schemasFor(deps);
   const noteCap = noteTokensFor(budget.window);
-  const chatRequest = (ms: Message[], text: string): ChatRequest => ({
+  // `withTools` false sends the request without tool schemas: the retry of a reply that called a tool instead.
+  const chatRequest = (ms: Message[], text: string, withTools = true): ChatRequest => ({
     messages: [...ms, { role: 'user', content: text }],
-    tools,
+    tools: withTools ? tools : undefined,
     maxTokens: noteCap,
     think: false,
   });
@@ -148,16 +149,27 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
     const { msgs, carryText } = fit(seg.base, seg.text, seg.carry);
     let reply = '';
     let failure: string | undefined;
+    // Whether the note was asked for a second time without tools, and so has no third chance.
+    let retried = false;
+    // A reply that calls a tool instead of writing the note has no usable note in its text, and an empty or
+    // over-long one would mislead the next steps more than the original conversation would: all are rejected
+    // as failures rather than carried as a handover the model never meant to write.
+    const problem = (r: ChatResult): string | undefined =>
+      r.toolCalls?.length ? 'tool_calls' : !r.content.trim() ? 'empty' : est([{ role: 'user', content: r.content }]) > noteCap ? 'oversize' : undefined;
     try {
       // Same tools as the run, so the cached prompt prefix stays valid and only the request is new.
-      const r = await deps.llm.chat(chatRequest(msgs, seg.text + carryText));
-      // A reply that calls a tool instead of writing the note has no usable note in its text, and an empty or
-      // over-long one would mislead the next steps more than the original conversation would: all are rejected
-      // as failures rather than carried as a handover the model never meant to write.
-      if (r.toolCalls?.length) failure = 'tool_calls';
-      else if (!r.content.trim()) failure = 'empty';
-      else if (est([{ role: 'user', content: r.content }]) > noteCap) failure = 'oversize';
-      else reply = r.content.trim();
+      let r = await deps.llm.chat(chatRequest(msgs, seg.text + carryText));
+      failure = problem(r);
+      // Offered its tools mid-task, a small model often keeps working instead of writing the note. One more
+      // request without them, at the price of that request's cache, usually gets the note; without this the
+      // note never gets written and the conversation stays over the window.
+      if (failure === 'tool_calls' || failure === 'empty') {
+        deps.ledger.append('compact_failed', { reason: failure, phase: seg.phase, turn: a.turn, retried: true });
+        retried = true;
+        r = await deps.llm.chat(chatRequest(msgs, seg.text + carryText, false));
+        failure = problem(r);
+      }
+      if (!failure) reply = r.content.trim();
     } catch (e) {
       // The note is a nicety; the conversation is what has to shrink. When the server's window is smaller than the
       // estimate, even the request for the note does not fit: the conversation is cut down without it.
@@ -174,9 +186,10 @@ export async function compact(a: State, reason: 'soft' | 'hard' | 'resume' | 'ma
         note = fallbackNote;
         parts.length = 0;
       } else {
-        // An over-long note at the automatic levels latches like a non-shrinking one, so the run does not pay
-        // for the same rejected summary request every turn until the conversation grows past it.
-        if ((reason === 'soft' || reason === 'hard') && failure === 'oversize') {
+        // An over-long note at the automatic levels latches like a non-shrinking one, and so does one that could
+        // not be written with tools or without, so the run does not pay for the same rejected summary requests
+        // every turn until the conversation grows past it.
+        if ((reason === 'soft' || reason === 'hard') && (failure === 'oversize' || retried)) {
           a.compactBlocked = true;
           a.compactBlockedAt = before;
         }

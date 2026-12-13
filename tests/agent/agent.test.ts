@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type AgentDeps, DEFAULT_THINK, resumeAgent, runAgent, thinkFromEnv, adaptiveThinkFromEnv } from '../../src/agent/agent';
 import { Session } from '../../src/agent/session';
@@ -857,7 +857,7 @@ export function mul(a, b) {
     const llm: LLM = {
       async chat(req) {
         seen.push(structuredClone(req));
-        if (req.messages.some((m) => m.images?.length)) throw new RequestRejectedError('LLM request rejected: HTTP 400', 400);
+        if (req.messages.some((m) => m.images?.length)) throw new RequestRejectedError('LLM request rejected: HTTP 400', 400, 'image');
         const base = { content: '', parseFailures: 0, usage: { prompt: 0, completion: 5 } };
         // The first accepted reply edits and registers the check; the second finishes verified.
         return seen.length < 3
@@ -892,6 +892,101 @@ export function mul(a, b) {
     expect(asks).toBe(1);
     expect(s.ledger.ofType('request_sanitized')).toHaveLength(0);
   });
+  test('a plain 400 that names neither pictures nor reasoning drops nothing and ends the run', async () => {
+    const s = setup();
+    const seen: ChatRequest[] = [];
+    const llm: LLM = {
+      async chat(req) {
+        seen.push(structuredClone(req));
+        throw new RequestRejectedError('LLM request rejected: HTTP 400', 400, 'other', 'messages[0]: input is required');
+      },
+    };
+    const res = await runAgent(s.deps(llm), 'Fix add in math.js', [{ mime: 'image/png', data: 'aGVsbG8=' }]);
+    expect(res.status).toBe('infra_error');
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.messages.some((m) => m.images?.length)).toBe(true);
+    expect(s.ledger.ofType('request_sanitized')).toHaveLength(0);
+    // The server's own words reach the person (result.detail, the ledger) but not the summary the model can read.
+    expect(res.detail).toBe('messages[0]: input is required');
+    expect(res.summary).not.toContain('input is required');
+    expect(s.ledger.ofType('infra_error')[0]!.detail).toBe('messages[0]: input is required');
+  });
+
+  test('a reasoning rejection resends the turn once stripped of vendor reasoning, pictures untouched', async () => {
+    const s = setup();
+    const seen: ChatRequest[] = [];
+    const llm: LLM = {
+      async chat(req) {
+        seen.push(structuredClone(req));
+        const base = { content: '', toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+        if (seen.length === 1) {
+          return {
+            ...base,
+            reasoningDetails: [{ type: 'reasoning.text', text: 'plan' }],
+            toolCalls: [{ id: 'c1', name: 'read', args: { path: 'math.js' }, extra: { extra_content: { google: { thought_signature: 'sig' } } } }],
+          };
+        }
+        if (seen.length === 2) throw new RequestRejectedError('LLM request rejected: HTTP 400', 400, 'reasoning');
+        if (seen.length === 3) {
+          return { ...base, toolCalls: [{ id: 'c2', name: 'set_check', args: { cmd: CHECK } }, { id: 'c3', name: 'edit', args: { path: 'math.js', old: 'return a - b;', new: 'return a + b;' } }] };
+        }
+        return { ...base, toolCalls: [{ id: 'fin', name: 'finish', args: { summary: 'done' } }] };
+      },
+    };
+    const res = await runAgent(s.deps(llm), 'Fix add in math.js');
+    expect(res.status).toBe('done');
+    // Physical resend of turn 2 only: logic turns are read, edit, finish.
+    expect(seen).toHaveLength(4);
+    expect(seen[1]!.stripReasoning).toBeUndefined();
+    expect(seen[1]!.messages.some((m) => m.toolCalls?.some((c) => c.extra))).toBe(true);
+    expect(seen[2]!.stripReasoning).toBe(true);
+    expect(seen[2]!.messages.some((m) => m.toolCalls?.some((c) => c.extra))).toBe(false);
+    expect(seen[2]!.messages.some((m) => m.reasoningDetails !== undefined)).toBe(false);
+    expect(s.ledger.ofType('request_sanitized')).toEqual([expect.objectContaining({ status: 400, dropped: 'reasoning' })]);
+  });
+
+  test('an over-long tool output is filed whole and the model is told where, so it need not re-run', async () => {
+    const s = setup();
+    const big = "console.log('H'.repeat(400) + 'MIDDLE' + 'M'.repeat(120000) + 'T'.repeat(400))";
+    const m = new Model([
+      calls(['bash', { cmd: `node -e "${big}"` }]),
+      calls(['set_check', { cmd: CHECK }], FIX),
+      calls(FINISH),
+    ]);
+    const res = await runAgent(s.deps(m), 'Fix add in math.js');
+    expect(res.status).toBe('done');
+    expect(m.sawText('full output: .anu/runs/r1/outputs/')).toBe(true);
+    const filed = readdirSync(join(s.root, '.anu', 'runs', 'r1', 'outputs'));
+    expect(filed).toHaveLength(1);
+    expect(readFileSync(join(s.root, '.anu', 'runs', 'r1', 'outputs', filed[0]!), 'utf8')).toContain('MIDDLE');
+  });
+
+  test('the first request goes out before the pre-turn snapshot lands, but no tool runs until it has', async () => {
+    const s = setup();
+    const m = new Model([calls(['set_check', { cmd: CHECK }], FIX), calls(FINISH)]);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const running = runAgent({ ...s.deps(m), beforeTools: () => gate }, 'Fix add in math.js');
+    // Give the loop its first request and reply; the edit must still be waiting on the gate.
+    await Bun.sleep(300);
+    expect(m.requests.length).toBe(1);
+    expect(s.math()).toContain('return a - b;');
+    release();
+    const res = await running;
+    expect(res).toMatchObject({ status: 'done', verified: true });
+    expect(s.math()).toContain('return a + b;');
+    expect(m.requests.length).toBe(2);
+  });
+
+  test('a snapshot that never landed fails closed: the request happened, zero tools ran', async () => {
+    const s = setup();
+    const m = new Model([calls(['set_check', { cmd: CHECK }], FIX), calls(FINISH)]);
+    const res = await runAgent({ ...s.deps(m), beforeTools: async () => { throw new InfraError('no snapshot'); } }, 'Fix add in math.js');
+    expect(res).toMatchObject({ status: 'infra_error' });
+    expect(m.requests.length).toBe(1);
+    expect(s.math()).toContain('return a - b;');
+  });
+
 });
 
 describe('library index in the loop', () => {

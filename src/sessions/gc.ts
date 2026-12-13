@@ -1,6 +1,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { type SessionEntry, listSessions, trashDir } from './index';
+import { isSessionLocked } from './lock';
 
 type Env = Record<string, string | undefined>;
 
@@ -42,7 +43,7 @@ export function gcCandidates(env: Env, opts: { days?: number; now?: number; curr
   const cutoff = now - (opts.days ?? 30) * DAY_MS;
   const inside = (e: SessionEntry) => resolve(e.dir).startsWith(resolve(e.runsDir) + sep);
   return listSessions(env)
-    .filter((e) => e.updated <= cutoff && now - e.updated >= ACTIVE_MS && e.id !== opts.currentId && inside(e))
+    .filter((e) => e.updated <= cutoff && now - e.updated >= ACTIVE_MS && e.id !== opts.currentId && inside(e) && !isSessionLocked(e.dir))
     .map((e) => ({ id: e.id, dir: e.dir, updated: e.updated, bytes: dirBytes(e.dir) }));
 }
 
@@ -70,6 +71,7 @@ export function runGc(
   if (!dryRun) {
     const trash = opts.trash ?? trashDir;
     for (const c of candidates) {
+      if (isSessionLocked(c.dir)) continue; // opened since the sweep began: not gc's to take
       // One refused session (a locked file, no trash binary) must not abandon the rest of the sweep
       // or hide the ones already recycled behind a single thrown error.
       try {

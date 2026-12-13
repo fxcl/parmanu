@@ -94,8 +94,22 @@ const requestHashFor = (model: string, meta: RequestMetadata) => hash(`${model}|
 function turnParts(a: State, opts: TurnRequestOptions): { context: Message; tools: ToolSchema[]; request: ChatRequest } {
   const context: Message = { role: 'user', content: turnFacts(a) };
   const tools = schemasFor(a.deps);
-  const stored = a.imagesDropped ? a.session.messages.map((m) => (m.images?.length ? { ...m, images: undefined } : m)) : a.session.messages;
-  return { context, tools, request: { messages: [...stored, context], tools, ...opts } };
+  let stored = a.session.messages;
+  if (a.imagesDropped || a.reasoningStripped) {
+    stored = stored.map((m) => {
+      let next = m;
+      if (a.imagesDropped && m.images?.length) next = { ...next, images: undefined };
+      if (a.reasoningStripped && (m.reasoningDetails !== undefined || m.toolCalls?.some((c) => c.extra))) {
+        next = {
+          ...next,
+          reasoningDetails: undefined,
+          ...(next.toolCalls ? { toolCalls: next.toolCalls.map((c) => (c.extra ? { ...c, extra: undefined } : c)) } : {}),
+        };
+      }
+      return next;
+    });
+  }
+  return { context, tools, request: { messages: [...stored, context], tools, ...opts, ...(a.reasoningStripped ? { stripReasoning: true } : {}) } };
 }
 
 const requestOnlyOf = (context: Message, tools: ToolSchema[]) => ({ tools: toolsTokens(tools), harness: estimate(context) });

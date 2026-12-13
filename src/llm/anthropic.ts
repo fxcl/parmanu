@@ -1,8 +1,9 @@
 import { ContextOverflowError, InfraError, RequestRejectedError } from './client';
-import { isContextOverflow, PAYMENT_REQUIRED } from './errors';
+import { classifyRejection, innermostErrorText, isContextOverflow, PAYMENT_REQUIRED } from './errors';
 import { uniqueCallIds } from './toolparse';
-import type { Delta } from './stream';
-import { bodyText, isConnectionRefused, isLoopbackUrl, retryAfterMs, RetryWaiter, retryWaitBudgetMs } from './transport';
+import { StreamError, type Delta } from './stream';
+import type { WireTrace } from './calltrace';
+import { bodyText, ensureLoopbackProxyBypass, isConnectionRefused, isLoopbackUrl, retryAfterMs, RetryWaiter, retryWaitBudgetMs } from './transport';
 import type { ChatRequest, ChatResult, LLM, Message, ToolCall } from './types';
 
 export interface AnthropicOptions {
@@ -19,12 +20,27 @@ export interface AnthropicOptions {
   /** Ceiling on total waiting between this request's retries; ANU_RETRY_WAIT_MS when unset. */
   retryWaitMs?: number;
   fetchFn?: typeof fetch;
+  /** ANU_CALLTRACE=1: records each successful round trip's wire body and reply under the run directory. */
+  trace?: WireTrace;
 }
 
 type Block = Record<string, unknown> & { type: string };
 type Turn = { role: 'user' | 'assistant'; content: string | Block[] };
 
 const blocksOf = (c: string | Block[]): Block[] => (typeof c === 'string' ? (c ? [{ type: 'text', text: c }] : []) : c);
+
+/**
+ * Blocks that may be sent back: a thinking block without its signature, an empty redacted block and an
+ * empty text block are all 400s waiting on the next request — the usual residue of a stream cut short, or
+ * of a session resumed in a new process where the kept thinking map is gone.
+ */
+const sendable = (blocks: Block[]): Block[] =>
+  blocks.filter((b) => {
+    if (b.type === 'thinking') return typeof b.signature === 'string' && b.signature.length > 0 && typeof b.thinking === 'string' && b.thinking.length > 0;
+    if (b.type === 'redacted_thinking') return typeof b.data === 'string' && b.data.length > 0;
+    if (b.type === 'text') return typeof b.text === 'string' && b.text.length > 0;
+    return true;
+  });
 
 export class AnthropicClient implements LLM {
   onDelta?: (d: Delta) => void;
@@ -34,7 +50,7 @@ export class AnthropicClient implements LLM {
   constructor(private o: AnthropicOptions) {}
 
   /** Messages API turns; also says whether every tool-use turn still has its thinking blocks. */
-  private toWire(messages: Message[]): { system: string; turns: Turn[]; thinkingIntact: boolean } {
+  private toWire(messages: Message[], stripReasoning = false): { system: string; turns: Turn[]; thinkingIntact: boolean } {
     const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
     const turns: Turn[] = [];
     let thinkingIntact = true;
@@ -48,10 +64,10 @@ export class AnthropicClient implements LLM {
       if (m.role === 'tool') {
         push('user', [{ type: 'tool_result', tool_use_id: m.toolCallId ?? '', content: m.content, ...(m.isError ? { is_error: true } : {}) }]);
       } else if (m.role === 'assistant' && m.toolCalls?.length) {
-        const kept = this.thinking.get(m.toolCalls[0]!.id);
+        const kept = stripReasoning ? undefined : this.thinking.get(m.toolCalls[0]!.id);
         if (!kept) thinkingIntact = false;
         push('assistant', [
-          ...(kept ?? []),
+          ...(kept ? sendable(kept) : []),
           ...(m.content ? [{ type: 'text', text: m.content }] : []),
           ...m.toolCalls.map((c) => ({ type: 'tool_use', id: c.id, name: c.name, input: c.args })),
         ]);
@@ -64,11 +80,26 @@ export class AnthropicClient implements LLM {
         push(m.role === 'assistant' ? 'assistant' : 'user', m.content);
       }
     }
-    return { system, turns, thinkingIntact };
+    // Plain-text turns keep their string form; only turns carrying blocks (or cleaned to them) change shape.
+    return {
+      system,
+      turns: turns
+        .filter((t) => sendable(blocksOf(t.content)).length > 0)
+        .map((t) => (typeof t.content === 'string' ? t : { ...t, content: sendable(blocksOf(t.content)) })),
+      thinkingIntact,
+    };
   }
 
   async chat(req: ChatRequest): Promise<ChatResult> {
-    const { system, turns, thinkingIntact } = this.toWire(req.messages);
+    if (req.stripReasoning) this.thinking.clear();
+    const { system, turns, thinkingIntact } = this.toWire(req.messages, req.stripReasoning);
+    // One moving breakpoint at the end of the conversation, inside the 4-breakpoint budget the system and
+    // tool definitions already spend: each turn's prefix is then the previous turn's cached span.
+    const lastTurn = turns.at(-1);
+    if (lastTurn) {
+      const blocks = blocksOf(lastTurn.content);
+      if (blocks.length) lastTurn.content = [...blocks.slice(0, -1), { ...blocks.at(-1)!, cache_control: { type: 'ephemeral' } }];
+    }
     const budget = req.thinkBudget ?? 0;
     const think = req.think !== false && budget > 0 && thinkingIntact;
     const maxTokens = req.maxTokens ?? this.o.maxOutput;
@@ -79,10 +110,18 @@ export class AnthropicClient implements LLM {
     };
     if (system) body.system = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }];
     if (req.tools?.length) {
+      // eager_input_streaming is an Anthropic-native tool field; a gateway or Bedrock may reject it outright.
+      let native = false;
+      try {
+        native = new URL(this.o.baseUrl).hostname === 'api.anthropic.com';
+      } catch {
+        native = false;
+      }
       body.tools = req.tools.map((t, i, all) => ({
         name: t.name,
         description: t.description,
         input_schema: t.parameters,
+        ...(native ? { eager_input_streaming: true } : {}),
         ...(i === all.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}),
       }));
     }
@@ -117,6 +156,7 @@ export class AnthropicClient implements LLM {
     const f = this.o.fetchFn ?? fetch;
     const retries = this.o.retries ?? 3;
     const backoff = this.o.backoffMs ?? 2000;
+    ensureLoopbackProxyBypass(this.o.baseUrl);
     const url = `${this.o.baseUrl.replace(/\/$/, '')}/messages`;
     const limit = timeoutMs ?? this.o.timeoutMs ?? 600_000;
     let lastErr = '';
@@ -144,7 +184,11 @@ export class AnthropicClient implements LLM {
           body: JSON.stringify(body),
           signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(limit)]) : AbortSignal.timeout(limit),
         });
-        if (res.ok) return body.stream ? await this.readStream(res) : await res.json();
+        if (res.ok) {
+          const json = body.stream ? await this.readStream(res) : await res.json();
+          this.o.trace?.record(body, json);
+          return json;
+        }
         lastErr = `HTTP ${res.status}`;
         // The body is read only to tell the failures apart; it is never quoted: error messages reach the model.
         const detail = res.status === 413 ? '' : await bodyText(res);
@@ -154,10 +198,11 @@ export class AnthropicClient implements LLM {
         }
         const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
         if (!retryable) {
-          throw new RequestRejectedError(`LLM request rejected: ${res.status === 402 ? PAYMENT_REQUIRED : lastErr}`, res.status);
+          throw new RequestRejectedError(`LLM request rejected: ${res.status === 402 ? PAYMENT_REQUIRED : lastErr}`, res.status, classifyRejection(detail), detail ? innermostErrorText(detail) : '');
         }
         afterMs = retryAfterMs(res.headers);
       } catch (e) {
+        if (e instanceof StreamError && e.kind !== 'other') throw new RequestRejectedError('LLM request rejected: HTTP 400 (mid-stream)', 400, e.kind);
         if (e instanceof InfraError) throw e;
         if (isConnectionRefused(e) && isLoopbackUrl(this.o.baseUrl)) localRefused = true;
         lastErr = (e as Error).name || 'network error';
@@ -215,8 +260,9 @@ export class AnthropicClient implements LLM {
       } else if (e.type === 'message_stop') {
         stopped = true;
       } else if (e.type === 'error') {
-        // The server's own text is not repeated: error messages are shown to the model, which must not read them.
-        throw new InfraError('the server failed mid-stream');
+        // The server's own text is not repeated in the message; only its classification travels, so the
+        // loop can sanitize (pictures, carried-over reasoning) and resend the turn once.
+        throw new StreamError('the server failed mid-stream', false, classifyRejection(JSON.stringify(e.error ?? e)));
       }
     };
     const dec = new TextDecoder();

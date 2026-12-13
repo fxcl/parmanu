@@ -115,14 +115,14 @@ describe('Editor', () => {
 });
 
 describe('history file', () => {
-  test('keeps messages per project, oldest first, no repeats in a row', () => {
+  test('other projects first, this project last (found first walking up), oldest first, no repeats in a row', () => {
     const home = mkdtempSync(join(tmpdir(), 'parmanu-hist-'));
     const p = historyPath({ ANU_HOME: home });
     addHistory(p, '/a', 'one');
     addHistory(p, '/a', 'one');
     addHistory(p, '/b', 'other');
     addHistory(p, '/a', 'two');
-    expect(loadHistory(p, '/a')).toEqual(['one', 'two']);
+    expect(loadHistory(p, '/a')).toEqual(['other', 'one', 'two']);
     expect(loadHistory(join(home, 'missing.jsonl'), '/a')).toEqual([]);
   });
 });

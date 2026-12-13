@@ -144,6 +144,7 @@ The chat has a `browser` tool: open a page, read its text and numbered links, bu
 |---|---|
 | `ANU_QUIET_STARTUP` | `1` hides the receipt banner when the chat opens |
 | `ANU_BELL` | `0` keeps the bell silent when a turn that ran for 30 seconds or more ends |
+| `ANU_CALLTRACE` | `1` records every model request and reply verbatim (content-hashed, deduplicated) under the session's `calltrace/` directory for offline debugging; headers and keys are never recorded. Off unless set |
 | `NO_COLOR` | any value turns colours off |
 | `COLORTERM` | `truecolor` or `24bit` draws the parmanu colours exactly; otherwise parmanu uses the nearest of 256 colours (Windows Terminal and VS Code are detected on their own) |
 | `ANU_THEME` | `light` (the default), `dark`, or the name of a theme file (see Themes) |

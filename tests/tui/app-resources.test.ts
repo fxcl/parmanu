@@ -22,7 +22,7 @@ async function until(cond: () => boolean, ms = 5000): Promise<void> {
 
 const RES: Resources = {
   skills: [{ name: 'tidy', description: 'Tidy the code', path: '/x/tidy/SKILL.md', body: 'Remove dead code.' }],
-  prompts: [{ name: 'review', description: 'Review a file', argumentHint: '<file>', path: '/x/review.md', body: 'Review $1 carefully.' }],
+  prompts: [{ name: 'check', description: 'Review a file', argumentHint: '<file>', path: '/x/check.md', body: 'Review $1 carefully.' }],
   contextFiles: true,
   warnings: [],
   untrusted: [],
@@ -63,9 +63,9 @@ describe('App resources', () => {
   test('a template expands for the model; the transcript shows what was typed', async () => {
     const fake = new FakeLLM([say('Looks fine.')]);
     const { app, term } = setup(fake);
-    term.send('/review math.js\r');
+    term.send('/check math.js\r');
     await until(() => term.text().includes('Looks fine.'));
-    expect(term.text()).toContain('> /review math.js');
+    expect(term.text()).toContain('> /check math.js');
     expect(fake.requests[0].messages[1].content).toContain('Review math.js carefully.');
     app.quit();
   });
@@ -81,7 +81,7 @@ describe('App resources', () => {
 
   test('the slash menu lists templates and skills', async () => {
     const { app, term } = setup(new FakeLLM([]));
-    term.send('/rev');
+    term.send('/che');
     await until(() => term.text().includes('Review a file'));
     term.send('\x15');
     term.send('/skill');

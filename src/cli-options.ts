@@ -46,6 +46,7 @@ export const OPTIONS = {
   yes: { type: 'boolean' },
   html: { type: 'boolean' },
   jsonl: { type: 'boolean' },
+  md: { type: 'boolean' },
   output: { type: 'string', short: 'o' },
 } as const;
 
@@ -105,6 +106,7 @@ export const OPTION_DOCS: Record<OptionName, OptionDoc> = {
   yes: { group: 'other', help: 'with `anu gc`, move the old sessions to the recycle bin' },
   html: { group: 'other', help: 'with `anu export`, write a web page' },
   jsonl: { group: 'other', help: 'with `anu export`, write a JSONL export' },
+  md: { group: 'other', help: 'with `anu export`, write a Markdown export' },
   output: { group: 'other', arg: '<file>', help: 'with `anu export`, the file to write' },
   version: { group: 'other', help: 'print the version' },
   help: { group: 'other', help: 'print the usage' },
@@ -129,7 +131,7 @@ export const COMMANDS: [string, string][] = [
   ['anu list', 'the installed packages'],
   ['anu marketplace add <source> | list | update [name] | remove <name>', 'Claude Code plugin marketplaces'],
   ['anu learn [show | approve <name> | reject <name>]', "skills learned from past sessions' ledgers, for you to approve"],
-  ['anu export <id|dir> [--html | --jsonl] [-o <file>]', 'save a session as a web page or a JSONL export'],
+  ['anu export <id|dir> [--html | --jsonl | --md] [-o <file>]', 'save a session as a web page, a JSONL export or Markdown'],
   ['anu import <file>', 'import a JSONL export into this repo'],
   ['anu gc [--days <n>] [--dry-run | --yes]', 'recycle sessions untouched for at least n days (default 30); dry run unless --yes'],
   ['anu stats [--days <n>]', "token use, compactions and outcomes of this machine's own sessions (default: last 7 days)"],

@@ -9,7 +9,7 @@ import { expandInput, resourceCommands } from './slash';
 import { COMMANDS } from './command-defs';
 import { type CommandHost, runCommand, scopedModels } from './commands';
 import { levelBorder } from './levels';
-import { commonPrefix, fileItems, type Item, listFiles, pathItems, slashItems } from './complete';
+import { commonPrefix, fileIndexFor, FileIndex, fileItems, type Item, pathItems, slashItems } from './complete';
 import { clean } from './clean';
 import { Dialog, type DialogResult, type DialogSpec } from './dialog';
 import { Editor } from './editor';
@@ -151,7 +151,7 @@ export class App {
   private dialogs: Array<{ d: Dialog; resolve: (r: DialogResult) => void }> = [];
   private menu: { items: Item[]; sel: number; start: number } | null = null;
   private scroll = 0;
-  private files: string[] | null = null;
+  private fileIndex: FileIndex;
   /** Pasted images waiting for the next message; shown above the box, cleared with it. */
   private images: Attachment[] = [];
   private lastCtrlC = 0;
@@ -186,6 +186,7 @@ export class App {
     private term: Terminal,
     private o: AppOptions,
   ) {
+    this.fileIndex = fileIndexFor(o.root);
     this.editor = new Editor([...o.history]);
     this.statsRun = runtime.state().runId;
     this.renderer = new Renderer(term);
@@ -222,6 +223,7 @@ export class App {
       hooksInfo: o.hooksInfo,
       usage: () => ({ ...this.stats }),
       submit: (text, shown) => void this.runtime.prompt(text, shown),
+      copy: (text) => this.term.write(`\x1b]52;c;${Buffer.from(text, 'utf8').toString('base64')}\x07`),
       ...(o.mcp ? { mcp: o.mcp } : {}),
     };
     this.bindings = loadKeybindings(o.env);
@@ -271,9 +273,11 @@ export class App {
       await runCommand(`/memory add ${value.replace(/^#\s+/, '')}`, this.host);
       return this.schedule();
     }
-    let expanded = this.o.resources ? expandInput(value, this.o.resources) : null;
+    // A leading space (" /foo") is the escape hatch: the text goes to the model literally, slash and all.
+    const literal = /^\s+\//.test(text);
+    let expanded = !literal && this.o.resources ? expandInput(value, this.o.resources) : null;
     // An MCP prompt (/mcp__server__prompt args) is fetched from its server and sent as the message.
-    const mcpCmd = expanded === null && /^\/mcp__\S/.test(value) ? this.o.mcp?.promptCommands().get(value.slice(1).split(/\s/)[0]!) : undefined;
+    const mcpCmd = !literal && expanded === null && /^\/mcp__\S/.test(value) ? this.o.mcp?.promptCommands().get(value.slice(1).split(/\s/)[0]!) : undefined;
     if (mcpCmd) {
       try {
         expanded = await mcpCmd.run(value.slice(1).replace(/^\S+\s*/, ''));
@@ -282,7 +286,7 @@ export class App {
         return this.schedule();
       }
     }
-    if (expanded === null && (await runCommand(value, this.host))) return this.schedule();
+    if (!literal && expanded === null && (await runCommand(value, this.host))) return this.schedule();
     const pasted = this.images;
     if (this.runtime.busy && pasted.length) {
       this.editor.setText(value);
@@ -434,7 +438,12 @@ export class App {
         break;
     }
     this.transcript.apply(e);
-    this.schedule();
+    // Turn end draws now, not at the next frame: the busy footer must not linger past the turn, and
+    // files the turn created belong in @ completion straight away.
+    if (e.t === 'busy' && !e.busy) {
+      this.fileIndex.refresh();
+      this.flush();
+    } else this.schedule();
   }
 
   private onKey(k: Key): void {
@@ -670,8 +679,7 @@ export class App {
   }
 
   private projectFiles(): string[] {
-    this.files ??= listFiles(this.o.root);
-    return this.files;
+    return this.fileIndex.files();
   }
 
   /** The menu follows what is typed: commands at the start of the box, files after '@'. */
@@ -715,6 +723,14 @@ export class App {
       this.frame = null;
       this.render();
     }, FRAME_MS);
+  }
+
+  /** Draws the pending frame now instead of at the next tick. */
+  private flush(): void {
+    if (this.done) return;
+    if (this.frame) clearTimeout(this.frame);
+    this.frame = null;
+    this.render();
   }
 
   private width(): number {

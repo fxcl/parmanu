@@ -56,7 +56,7 @@ export function prepareExercise(ex: Exercise, dir: string, image = DEFAULT_IMAGE
   writeFileSync(join(dir, 'AGENTS.md'), agentsMd(verify));
   writeFileSync(join(dir, '.gitignore'), GITIGNORE);
   const g = (...args: string[]) =>
-    Bun.spawnSync(['git', '-c', 'user.name=parmanu-eval', '-c', 'user.email=parmanu-eval@localhost', '-c', 'core.autocrlf=false', ...args], { cwd: dir });
+    Bun.spawnSync(['git', '-c', 'user.name=parmanu-eval', '-c', 'user.email=parmanu-eval@localhost', '-c', 'core.autocrlf=false', '-c', 'core.fsmonitor=false', ...args], { cwd: dir });
   g('init', '-q');
   g('add', '-A');
   const c = g('commit', '-qm', 'pristine exercise');

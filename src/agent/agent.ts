@@ -23,6 +23,7 @@ export {
   fileStates,
   restoreCheckpoint,
   takeCheckpoint,
+  captureContents,
   writeFiles,
 } from './checkpoint';
 export { detectWindow } from './window';

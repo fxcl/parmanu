@@ -352,5 +352,65 @@ describe('OpenAIClient context overflow', () => {
       expect((await c.chat(hi)).content).toBe('later');
       expect(seen.length).toBe(2);
     }
+
+  });
+
+  test('vendor tool-call fields are kept on the call and replayed verbatim; message reasoning_details too', async () => {
+    const seen: Seen[] = [];
+    const extra = { extra_content: { google: { thought_signature: 'sig-123' } } };
+    const c = new OpenAIClient({
+      baseUrl: 'http://x/v1',
+      profile: profileFor('gemini-model'),
+      fetchFn: fakeFetch([
+        ok({ content: '', reasoning_details: [{ type: 'reasoning.text', text: 'plan' }], tool_calls: [{ id: 't1', function: { name: 'read', arguments: '{"path":"a.py"}' }, ...extra }] }),
+        ok({ content: 'done' }),
+      ], seen),
+    });
+    const r = await c.chat({ messages: [{ role: 'user', content: 'hi' }], tools: [READ] });
+    expect(r.toolCalls[0]!.extra).toEqual(extra);
+    expect(r.reasoningDetails).toEqual([{ type: 'reasoning.text', text: 'plan' }]);
+    await c.chat({
+      messages: [
+        { role: 'assistant', content: '', toolCalls: r.toolCalls, reasoningDetails: r.reasoningDetails },
+        { role: 'tool', toolCallId: 't1', content: 'x' },
+      ],
+      tools: [READ],
+    });
+    const wire = seen[1]!.body.messages[0];
+    expect(wire.tool_calls[0].extra_content).toEqual({ google: { thought_signature: 'sig-123' } });
+    expect(wire.reasoning_details).toEqual([{ type: 'reasoning.text', text: 'plan' }]);
+  });
+
+  test('DeepSeek cache-hit tokens and OpenRouter cost are read into the result', async () => {
+    const res = {
+      status: 200,
+      body: { choices: [{ message: { content: 'x' } }], usage: { prompt_tokens: 100, completion_tokens: 5, prompt_cache_hit_tokens: 42, cost: 0.0012 } },
+    };
+    const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('deepseek-model'), fetchFn: fakeFetch([res]) });
+    const r = await c.chat({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(r.cache).toEqual({ hit: 42, prompt: 100 });
+    expect(r.usage).toEqual({ prompt: 100, completion: 5, cost: 0.0012 });
+  });
+
+  test('a 200 carrying an error body is resent, and exhausted fake-200s classify like a rejection', async () => {
+    const seen: Seen[] = [];
+    const fake = { status: 200, body: { error: { message: 'invalid image input' } } };
+    const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('m'), backoffMs: 1, fetchFn: fakeFetch([fake, ok({ content: 'x' })], seen) });
+    expect((await c.chat({ messages: [{ role: 'user', content: 'hi' }] })).content).toBe('x');
+    expect(seen.length).toBe(2);
+    const c2 = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('m'), backoffMs: 1, fetchFn: fakeFetch([fake, fake]) });
+    const err: any = await c2.chat({ messages: [{ role: 'user', content: 'hi' }] }).then(() => null, (e) => e);
+    expect(err).toBeInstanceOf(InfraError);
+    expect(err.kind).toBe('image');
+  });
+
+  test('a rejection is classified from its nested gateway body, without quoting it in the message', async () => {
+    const res = { status: 400, body: { error: { error: { message: 'thinking signature is invalid' } } } };
+    const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('m'), fetchFn: fakeFetch([res]) });
+    const err: any = await c.chat({ messages: [{ role: 'user', content: 'hi' }] }).then(() => null, (e) => e);
+    expect(err.status).toBe(400);
+    expect(err.kind).toBe('reasoning');
+    expect(err.detail).toContain('thinking signature is invalid');
+    expect(err.message).not.toContain('thinking signature is invalid');
   });
 });

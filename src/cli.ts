@@ -58,7 +58,7 @@ const USAGE = `Usage:
   anu learn [show|approve|reject <name>]   skills learned from past sessions' ledgers, for you to approve
   anu -c | -r | --session <id> | --fork <id> [--name <n>] [--session-dir <dir>] [--no-session]
                                            continue the newest session, pick one, open one, or copy one
-  anu export <id|dir> [--html|--jsonl] [-o <file>]   save a session as a web page or a JSONL export
+  anu export <id|dir> [--html|--jsonl|--md] [-o <file>]   save a session as a web page, JSONL or Markdown
   anu import <file>                      import a JSONL export into this repo
   anu gc [--days <n>] [--dry-run|--yes]  recycle sessions untouched for at least n days (default 30; dry run unless --yes)
   anu stats [--days <n>]                 token use and outcomes of this machine's sessions (default: last 7 days)

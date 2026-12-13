@@ -40,7 +40,7 @@ export interface PolyglotDeps {
   ensureImage?(image: string): boolean;
 }
 
-const gitHead = (cwd: string) => Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd }).stdout.toString().trim() || 'unknown';
+const gitHead = (cwd: string) => Bun.spawnSync(['git', '-c', 'core.fsmonitor=false', 'rev-parse', 'HEAD'], { cwd }).stdout.toString().trim() || 'unknown';
 
 const dockerUp = () => Bun.spawnSync(['docker', 'info'], { stdout: 'ignore', stderr: 'ignore' }).exitCode === 0;
 

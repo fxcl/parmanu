@@ -110,6 +110,8 @@ export interface ChatHooks {
   permit?: (name: string, args: Record<string, unknown>, readOnly: boolean) => Promise<string | null>;
   /** Chat: runs before every compaction (PreCompact hooks); manual is /compact, auto is the window filling up. */
   beforeCompact?: (trigger: 'manual' | 'auto', focus?: string) => Promise<void>;
+  /** Chat: waited on once, before the first tool of a turn runs (the background pre-turn checkpoint). */
+  beforeTools?: () => Promise<void>;
   /** Main agents get the full workflow; subagents get only the scope, safety and verification they need. */
   role?: 'main' | 'subagent';
   /** Chat subagents: only these tools are offered and run (finish always; set_check and baseline with bash). Undefined: all. */
@@ -148,6 +150,9 @@ export interface State {
   overflowed: boolean;
   /** The server rejected a request carrying pictures (400/422): pictures are left out of what is sent from now on. */
   imagesDropped: boolean;
+  /** The server rejected carried-over reasoning (400/422, the moved-endpoint sign): thinking blocks and vendor
+   * reasoning details are left out of what is sent from now on, in this session. */
+  reasoningStripped: boolean;
   /** An automatic compaction would not have shrunk the conversation, so it was skipped until real growth re-arms it. */
   compactBlocked: boolean;
   /** Conversation size in tokens when compaction was blocked; automatic compaction retries past it plus real growth. */
@@ -213,6 +218,7 @@ export const persisted = (a: State) => ({
   nudged: a.nudged,
   finishRejected: a.finishRejected,
   imagesDropped: a.imagesDropped,
+  reasoningStripped: a.reasoningStripped,
   ratchet: a.ratchet,
   ratchetWarned: a.ratchetWarned,
   checkTurn: a.checkTurn,
@@ -258,6 +264,7 @@ export function newState(deps: AgentDeps, session: Session, task: string, base: 
     finishRejected: false,
     overflowed: false,
     imagesDropped: false,
+    reasoningStripped: false,
     compactBlocked: false,
     compactBlockedAt: 0,
     ratchet: [],
@@ -347,6 +354,7 @@ export function restoreState(a: State, st: Persisted): void {
   a.nudged = st.nudged ?? false;
   a.finishRejected = st.finishRejected ?? false;
   a.imagesDropped = st.imagesDropped ?? false;
+  a.reasoningStripped = st.reasoningStripped ?? false;
   a.ratchet = st.ratchet ?? [];
   a.ratchetWarned = st.ratchetWarned ?? false;
   a.checkTurn = st.checkTurn ?? null;

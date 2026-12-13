@@ -13,3 +13,48 @@ export const PAYMENT_REQUIRED = 'payment or quota is needed for this request (HT
 export function isContextOverflow(text: string, status = 0): boolean {
   return status !== 429 && !RATE_LIMIT.test(text) && OVERFLOW.test(text);
 }
+
+/** What a rejected request was rejected for, as far as its own error text says: pictures, carried-over
+ * reasoning, or neither — the two shapes the loop can sanitize away by resending the same turn. */
+export type RejectionKind = 'image' | 'reasoning' | 'other';
+
+const IMAGE_ERROR = /\b(image|vision|multimodal)\b|invalid_image|image_(input|url)|unsupported.*(picture|photo)/i;
+const REASONING_ERROR = /reasoning|encrypted|thinking|signature|thought/i;
+
+/**
+ * Classifies a rejection from its error text. A plain schema 400 mentions neither, an endpoint that refuses
+ * pictures says so, and reasoning left over from another endpoint/model (a signature it cannot verify, an
+ * encrypted block it cannot read) says that. Image first: dropping pictures resends a valid shape either way.
+ */
+export function classifyRejection(text: string): RejectionKind {
+  if (IMAGE_ERROR.test(text)) return 'image';
+  if (REASONING_ERROR.test(text)) return 'reasoning';
+  return 'other';
+}
+
+/**
+ * The innermost message of a gateway error body, unwrapped level by level (LiteLLM and friends wrap the
+ * upstream error inside their own). Falls back to the text itself when it is not JSON. Bounded and flattened
+ * to one line: it is shown to the person, never sent to the model.
+ */
+export function innermostErrorText(body: string): string {
+  const flat = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 300);
+  let v: unknown;
+  try {
+    v = JSON.parse(body);
+  } catch {
+    return flat(body);
+  }
+  for (let depth = 0; depth < 8 && v !== null && typeof v === 'object'; depth++) {
+    const o = v as Record<string, unknown>;
+    const inner = o.error ?? o.detail ?? o.message;
+    if (inner !== undefined && inner !== v) {
+      if (typeof inner === 'string') return flat(inner);
+      if (inner !== null && typeof inner === 'object') { v = inner; continue; }
+    }
+    const parts = [o.message, o.code, o.type, o.param].filter((x) => typeof x === 'string' || typeof x === 'number').map(String);
+    if (parts.length) return flat(parts.join(': '));
+    break;
+  }
+  return typeof v === 'string' ? flat(v) : flat(body);
+}

@@ -82,6 +82,9 @@ export function turnFacts(a: State): string {
     ...(a.imagesDropped && a.session.messages.some((m) => m.images?.length)
       ? ['- Images dropped: the server refused the pictures in an earlier request, so they are left out now; work from the text and the files.']
       : []),
+    ...(a.reasoningStripped
+      ? ['- Reasoning dropped: the server refused carried-over reasoning in an earlier request, so it is left out now; work from the visible history.']
+      : []),
     ...(todos.length ? ['- Open todos:', ...todos] : []),
     ...(startedModel && startedModel !== a.deps.profile.model
       ? [`- Model changed: this session began on ${startedModel}; you are now talking to ${a.deps.profile.model}. The history above is unchanged.`]

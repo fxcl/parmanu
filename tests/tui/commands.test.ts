@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LedgerRecord } from '../../src/ledger/ledger';
-import { COMMANDS, HELP, INIT_PROMPT } from '../../src/tui/command-defs';
+import { COMMANDS, HELP, INIT_PROMPT, REVIEW_PROMPT } from '../../src/tui/command-defs';
 import { type CommandHost, resumableRuns, runCommand } from '../../src/tui/commands';
 import type { DialogResult, DialogSpec } from '../../src/tui/dialog';
 import { type Mode, Permissions } from '../../src/perm/policy';
@@ -106,11 +106,17 @@ function host(over: Partial<CommandHost> = {}, answer: DialogResult | DialogResu
 }
 
 describe('runCommand', () => {
-  test('plain text is not a command; unknown commands say so', async () => {
-    const { h, notes } = host();
+  test('plain text is not a command; unknown commands say so and go back in the editor', async () => {
+    const { h, notes, calls } = host();
     expect(await runCommand('hello /there', h)).toBe(false);
+    // A leading space escapes command handling: the text is a literal message.
+    expect(await runCommand(' /help', h)).toBe(false);
     expect(await runCommand('/nope', h)).toBe(true);
     expect(notes).toEqual(['Unknown command /nope. /help lists them.']);
+    expect(calls).toEqual(['editor /nope']);
+    await runCommand('/reivew fix auth', h);
+    expect(notes.at(-1)).toContain('Did you mean /review?');
+    expect(calls.at(-1)).toBe('editor /reivew fix auth');
   });
 
   test('a mistyped command offers the closest one', async () => {
@@ -551,5 +557,77 @@ describe('/learn', () => {
     await runCommand('/learn', drop.h);
     expect(drop.notes).toEqual(['Rejected learned-checks; its lessons are not proposed again.']);
     expect(existsSync(join(root, '.anu', 'skills', 'learned-checks'))).toBe(false);
+  });
+});
+
+describe('/copy, /diff all and /review', () => {
+  const sessionWithReplies = (root: string) => {
+    const dir = join(root, '.anu', 'runs', 'run-now');
+    mkdirSync(dir, { recursive: true });
+    const msgs = [
+      { role: 'user', content: 'q1' },
+      { role: 'assistant', content: 'first reply\n```ts\nconst a = 1;\n```' },
+      { role: 'user', content: 'q2' },
+      { role: 'assistant', content: 'second reply\n```js\nconst b = 2;\n```\nbetween\n```py\nprint(3)\n```' },
+    ];
+    writeFileSync(
+      join(dir, 'session.jsonl'),
+      [
+        JSON.stringify({ k: 'meta', task: 't', model: 'm', base: 'b'.repeat(40), window: 1000 }),
+        JSON.stringify({ k: 'base', messages: msgs, reason: 'start', tokensBefore: 0 }),
+      ].join('\n') + '\n',
+    );
+  };
+
+  test('/copy copies the last reply, N back, and a picked code block', async () => {
+    const copied: string[] = [];
+    const a = host({ copy: (t) => copied.push(t) });
+    sessionWithReplies(a.root);
+    await runCommand('/copy', a.h);
+    expect(copied).toEqual(['second reply\n```js\nconst b = 2;\n```\nbetween\n```py\nprint(3)\n```']);
+    await runCommand('/copy 2', a.h);
+    expect(copied.at(-1)).toBe('first reply\n```ts\nconst a = 1;\n```');
+    await runCommand('/copy 9', a.h);
+    expect(a.notes.at(-1)).toContain('Only 2 replies to copy');
+    expect(copied).toHaveLength(2);
+    await runCommand('/copy x', a.h);
+    expect(a.notes.at(-1)).toContain('Usage: /copy [N|code]');
+
+    const b = host({ copy: (t) => copied.push(t) }, { choice: '2) print(3)', text: '' });
+    sessionWithReplies(b.root);
+    await runCommand('/copy code', b.h);
+    expect(copied.at(-1)).toBe('print(3)');
+    expect(b.picked[0]!.options).toEqual(['1) const b = 2;', '2) print(3)']);
+  });
+
+  test('/diff all shows the whole session as a patch plus new files', async () => {
+    const { h, notes, root } = host();
+    const g = (...args: string[]) => Bun.spawnSync(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: root });
+    g('init', '-q');
+    writeFileSync(join(root, 'a.ts'), 'v1\n');
+    g('add', '-A');
+    g('commit', '-qm', 'init');
+    const base = g('rev-parse', 'HEAD').stdout.toString().trim();
+    writeFileSync(join(root, 'a.ts'), 'v1\nv2\n');
+    writeFileSync(join(root, 'new.txt'), 'fresh\n');
+    const dir = join(root, '.anu', 'runs', 'run-now', 'checkpoints');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'cp0.json'), JSON.stringify({ base, files: {}, diff: '' }));
+    (h.runtime as unknown as { turns: unknown[] }).turns = [{ line: 0, text: 'first', at: 1, cp: 'cp0.json' }];
+    await runCommand('/diff all', h);
+    const text = notes.at(-1)!;
+    expect(text).toContain('Changes since the session began');
+    expect(text).toContain('+v2');
+    expect(text).toContain('New files:');
+    expect(text).toContain('new.txt');
+  });
+
+  test('/review sends the read-only review request as a message', async () => {
+    const sent: string[][] = [];
+    const { h } = host({ submit: (text, shown) => sent.push([text, shown]) });
+    await runCommand('/review', h);
+    expect(sent).toEqual([[REVIEW_PROMPT, '/review']]);
+    expect(REVIEW_PROMPT).toContain('Read-only');
+    expect(REVIEW_PROMPT).toContain('git diff --staged');
   });
 });

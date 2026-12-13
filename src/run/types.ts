@@ -34,4 +34,7 @@ export interface RunResult {
   asks: number;
   assumptions: number;
   summary: string;
+  /** The rejected request's own server message, for the person reading the failure. It rides beside
+   * `summary`, never in it: summaries reach the model (subagent results), server text must not. */
+  detail?: string;
 }

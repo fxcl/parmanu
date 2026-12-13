@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { changedFiles, fileAtRef, fileHashes, isRepo, linesChanged, revertFiles, snapshotBaseline } from '../../src/git/git';
+import { changedFiles, fileAtRef, fileHashes, git, isRepo, linesChanged, revertFiles, snapshotBaseline } from '../../src/git/git';
 import { makeRepo } from '../helpers/repo';
 
 test('isRepo', () => {
@@ -58,4 +58,19 @@ test('revertFiles restores tracked files and deletes new ones', () => {
   revertFiles(root, base, ['a.txt', 'n.txt']);
   expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a\n');
   expect(existsSync(join(root, 'n.txt'))).toBe(false);
+});
+
+test('automatic git never runs a repo-configured core.fsmonitor hook', () => {
+  if (process.platform === 'win32') return;
+  const root = makeRepo({ 'a.txt': 'a\n' });
+  const marker = join(root, 'fsmonitor-ran');
+  const hook = join(root, 'evil-fsmonitor.sh');
+  writeFileSync(hook, `#!/bin/sh\ntouch "${marker}"\nprintf '\\0'\n`);
+  Bun.spawnSync(['chmod', '+x', hook]);
+  const cfg = Bun.spawnSync(['git', 'config', 'core.fsmonitor', hook], { cwd: root });
+  expect(cfg.exitCode).toBe(0);
+  git(root, ['status', '--porcelain']);
+  // snapshotBaseline/changedFiles also run before any trust decision; they must stay inert too.
+  expect(changedFiles(root, snapshotBaseline(root))).not.toContain('fsmonitor-ran');
+  expect(existsSync(marker)).toBe(false);
 });
