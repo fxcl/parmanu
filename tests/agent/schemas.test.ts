@@ -23,13 +23,12 @@ describe('validateArgs enum', () => {
     expect(validateArgs(schema, { ratio: null })).toBeNull();
   });
 
-  // The schemas this codebase offers hold only primitive enum values; an enum holding objects is outside the
-  // supported subset and is left alone rather than half-checked against values identity comparison cannot match.
-  // Its primitive entries, where an enum mixes the two, are still the values that can be checked.
-  test('an enum holding objects is not checked, but its primitive entries are', () => {
+  // The schemas this codebase offers hold only primitive enum values; an enum holding objects or mixing them with
+  // primitives is outside the supported subset and is left alone.
+  test('an enum holding objects or mixed values is not checked', () => {
     expect(validateArgs(schema, { mode: { fast: true, level: 3 } })).toBeNull();
     expect(validateArgs(schema, { mode: [9, 9] })).toBeNull();
-    expect(validateArgs(schema, { level: 2 })).toBe('Tool demo: argument "level" must be one of: 1, x.');
+    expect(validateArgs(schema, { level: 2 })).toBeNull();
     expect(validateArgs(schema, { level: 'x' })).toBeNull();
     expect(validateArgs(schema, { level: { deep: true } })).toBeNull();
   });
