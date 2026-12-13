@@ -16,6 +16,12 @@ export interface CatalogEntry {
   r?: boolean;
   /** Input modalities parmanu can use ('text' | 'image'); absent means text. */
   i?: string[];
+  /** Input price, US dollars per million tokens; absent means no price is known. */
+  pi?: number;
+  /** Output price, US dollars per million tokens. */
+  po?: number;
+  /** Cache-read price, US dollars per million tokens. */
+  pc?: number;
 }
 
 export interface Catalog {
@@ -40,6 +46,11 @@ function parseCatalog(text: string): Catalog | null {
       const entry: CatalogEntry = { c: e.c };
       if (typeof e.o === 'number' && Number.isFinite(e.o) && e.o > 0) entry.o = e.o;
       if (typeof e.r === 'boolean') entry.r = e.r;
+      // A price of zero is a price (a free model); a negative or non-numeric one is not.
+      for (const [from, to] of [['pi', 'pi'], ['po', 'po'], ['pc', 'pc']] as const) {
+        const v = (e as unknown as Record<string, unknown>)[from];
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) entry[to] = v;
+      }
       if (Array.isArray(e.i)) {
         const inputs = e.i.filter((x): x is 'text' | 'image' => x === 'text' || x === 'image');
         if (inputs.length) entry.i = inputs;
@@ -99,6 +110,10 @@ export function applyCatalog(def: ModelDef, entry: CatalogEntry | undefined, loc
   if (!local) {
     out.contextWindow ??= entry.c;
     if (entry.o !== undefined) out.maxTokens ??= entry.o;
+    // A local server's tokens are not billed at a hosted model's rates; a manual cost still wins everywhere.
+    if (!out.cost && (entry.pi !== undefined || entry.po !== undefined)) {
+      out.cost = { input: entry.pi ?? 0, output: entry.po ?? 0, ...(entry.pc !== undefined ? { cacheRead: entry.pc } : {}) };
+    }
   }
   if (entry.r !== undefined) out.reasoning ??= entry.r;
   const inputs = entry.i?.filter((x): x is 'text' | 'image' => x === 'text' || x === 'image');
@@ -107,6 +122,7 @@ export function applyCatalog(def: ModelDef, entry: CatalogEntry | undefined, loc
 }
 
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+const price = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
 
 /**
  * models.dev's api.json, trimmed to what parmanu reads: deduplicated by canonical id across providers, and
@@ -127,6 +143,12 @@ export function trimModelsDev(raw: unknown): Catalog {
       const out = num(mm?.limit?.output);
       if (out) entry.o = out;
       if (mm?.reasoning === true) entry.r = true;
+      const pi = price(mm?.cost?.input);
+      if (pi !== undefined) entry.pi = pi;
+      const po = price(mm?.cost?.output);
+      if (po !== undefined) entry.po = po;
+      const pc = price(mm?.cost?.cache_read);
+      if (pc !== undefined) entry.pc = pc;
       const inputs = (mm?.modalities?.input as unknown[] | undefined)?.filter((x) => x === 'text' || x === 'image') as string[] | undefined;
       if (inputs?.length && !(inputs.length === 1 && inputs[0] === 'text')) entry.i = inputs;
       const prev = models[id];
@@ -137,6 +159,9 @@ export function trimModelsDev(raw: unknown): Catalog {
         if (entry.o !== undefined) prev.o = prev.o === undefined ? entry.o : Math.min(prev.o, entry.o);
         prev.r = prev.r || entry.r;
         if (!prev.i && entry.i) prev.i = entry.i;
+        if (entry.pi !== undefined) prev.pi = prev.pi === undefined ? entry.pi : Math.min(prev.pi, entry.pi);
+        if (entry.po !== undefined) prev.po = prev.po === undefined ? entry.po : Math.min(prev.po, entry.po);
+        if (entry.pc !== undefined) prev.pc = prev.pc === undefined ? entry.pc : Math.min(prev.pc, entry.pc);
       }
     }
   }

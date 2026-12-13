@@ -29,6 +29,14 @@ describe('checkpoint', () => {
     expect(atCheckpoint(root, base, cp)).toBe(true);
   });
 
+  test('a case-only rename in one plan lands under the new spelling on a case-insensitive volume', () => {
+    const root = makeRepo({ 'Name.txt': 'old\n' });
+    expect(writeFiles(root, { 'Name.txt': null, 'name.txt': 'new\n' })).toBeNull();
+    expect(readdirSync(root)).toContain('name.txt');
+    expect(readdirSync(root)).not.toContain('Name.txt');
+    expect(readFileSync(join(root, 'name.txt'), 'utf8')).toBe('new\n');
+  });
+
   test('a file that is not UTF-8 is kept as its bytes and comes back byte for byte; old checkpoints still restore', () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x80]);
     const root = makeRepo({ 'a.txt': 'a0\n' });

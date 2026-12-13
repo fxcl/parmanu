@@ -9,7 +9,8 @@ import type { Message } from '../llm/types';
  * can be resumed after a crash. A compaction or a fresh-start pass writes a small `rebase` record — the kept head and
  * where it took over — instead of the whole array again, so the file keeps every message of the run and does not grow
  * with every compaction; the live view is rebuilt on load. v1 files, whose `base` records carry the whole array, are
- * read the same way (a dangling reply found on load is cut, with a `truncate` record); nothing writes `base` any more.
+ * read the same way (a dangling reply found on load is completed with error results for the calls that never
+ * answered, so the answers it did get stay); nothing writes `base` any more.
  */
 export type SessionRecord =
   | { k: 'meta'; task: string; model: string; base: string; window: number }
@@ -147,7 +148,7 @@ export class Session {
     return n;
   }
 
-  /** Rebuilds a session from its file. A reply whose tool calls never got results (a crash mid-turn) is dropped. */
+  /** Rebuilds a session from its file. A reply whose tool calls never got results (a crash mid-turn) is completed with error results for the calls that never answered. */
   static load(path: string): Session {
     if (!existsSync(path)) throw new Error(`no session at ${path}`);
     const s = new Session(path);
@@ -192,18 +193,34 @@ export class Session {
         s.measuredRequest = r.request;
       } else if (r.k === 'state') s.state = { ...s.state, ...r.data };
     }
-    s.dropDangling();
+    s.repairDangling();
     return s;
   }
 
-  private dropDangling(): void {
+  /**
+   * A run stopped inside a tool batch leaves the last reply partly answered. Cutting the reply would throw the
+   * answers away with it; instead the calls that never answered get an error result, written like any other
+   * message, so the resumed conversation is legal for every provider and reloads the same way.
+   */
+  private repairDangling(): void {
     for (let i = this.messages.length - 1; i >= 0; i--) {
       const m = this.messages[i];
       if (m.role !== 'assistant' || !m.toolCalls?.length) continue;
-      const answered = new Set(this.messages.slice(i + 1).filter((x) => x.role === 'tool').map((x) => x.toolCallId));
-      if (m.toolCalls.every((c) => answered.has(c.id))) return;
-      this.write({ k: 'truncate', count: i, reason: 'resume' });
-      this.messages = this.messages.slice(0, i);
+      // Only the results right after the reply belong to it; anything later answers a newer reply.
+      const answered = new Set<string>();
+      for (const x of this.messages.slice(i + 1)) {
+        if (x.role !== 'tool') break;
+        if (x.toolCallId) answered.add(x.toolCallId);
+      }
+      for (const c of m.toolCalls) {
+        if (answered.has(c.id)) continue;
+        this.push({
+          role: 'tool',
+          toolCallId: c.id,
+          isError: true,
+          content: '[interrupted: the run stopped before this tool call finished, so it produced no result. Treat the call as not completed; check the files before relying on anything it was meant to change.]',
+        });
+      }
       return;
     }
   }

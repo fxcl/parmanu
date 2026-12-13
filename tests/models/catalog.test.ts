@@ -26,6 +26,17 @@ describe('trimModelsDev', () => {
     expect(Object.keys(cat.models)).toEqual(['acme/x-1']);
     expect(cat.models['acme/x-1']).toEqual({ c: 64000, o: 4096, r: true, i: ['text', 'image'] });
   });
+
+  test('prices are kept per million tokens, duplicates take the smallest, zero is a price', () => {
+    const raw = {
+      a: { models: { 'x-1': { id: 'x-1', limit: { context: 128000 }, cost: { input: 3, output: 15, cache_read: 0.3 } } } },
+      b: { models: { 'x-1-copy': { id: 'x-1-copy', canonical_model_id: 'x-1', limit: { context: 64000 }, cost: { input: 2.5, output: 20 } } } },
+      c: { models: { free: { id: 'free', limit: { context: 32000 }, cost: { input: 0, output: 0 } } } },
+    };
+    const cat = trimModelsDev(raw);
+    expect(cat.models['x-1']).toEqual({ c: 64000, pi: 2.5, po: 15, pc: 0.3 });
+    expect(cat.models.free).toEqual({ c: 32000, pi: 0, po: 0 });
+  });
 });
 
 describe('catalogEntry', () => {
@@ -59,6 +70,12 @@ describe('applyCatalog', () => {
     expect(out.maxTokens).toBeUndefined();
     expect(out.reasoning).toBe(true);
     expect(out.input).toEqual(['text', 'image']);
+  });
+  test('catalog prices fill a hosted model cost; a manual cost wins; local models get none', () => {
+    const priced = { c: 200000, pi: 3, po: 15, pc: 0.3 };
+    expect(applyCatalog({ id: 'm' }, priced, false).cost).toEqual({ input: 3, output: 15, cacheRead: 0.3 });
+    expect(applyCatalog({ id: 'm', cost: { input: 1, output: 2 } }, priced, false).cost).toEqual({ input: 1, output: 2 });
+    expect(applyCatalog({ id: 'm' }, priced, true).cost).toBeUndefined();
   });
 });
 
@@ -124,11 +141,13 @@ test('an unreadable user catalog falls back to the bundle instead of throwing', 
 test('malformed catalog entries are dropped, sound fields kept', () => {
   const env = { ANU_HOME: home() };
   mkdirSync(env.ANU_HOME, { recursive: true });
-  writeFileSync(join(env.ANU_HOME, 'catalog.json'), '{"models":{"good":{"c":100,"o":"x","i":["audio"]},"bad":{"c":"big"}}}\n');
-  expect(loadCatalog(env).models).toEqual({ good: { c: 100 } });
+  writeFileSync(join(env.ANU_HOME, 'catalog.json'), '{"models":{"good":{"c":100,"o":"x","i":["audio"],"pi":2.5,"po":-1,"pc":"x"},"bad":{"c":"big"}}}\n');
+  expect(loadCatalog(env).models).toEqual({ good: { c: 100, pi: 2.5 } });
 });
 
 test('the bundled catalog is a real snapshot', () => {
   const cat = loadCatalog({ ANU_HOME: home() });
   expect(Object.keys(cat.models).length).toBeGreaterThan(1000);
+  // The bundled snapshot carries prices, so a hosted model's cost meter works without a sync.
+  expect(Object.values(cat.models).some((m) => m.pi !== undefined || m.po !== undefined)).toBe(true);
 });

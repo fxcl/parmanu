@@ -12,6 +12,8 @@ export interface Profile {
   timeoutMs: number;
   chatTemplateKwargs?: Record<string, unknown>;
   toolMode: 'native' | 'text';
+  /** US dollars per million tokens, when a price is known; unset means no cost is ever quoted for this model. */
+  cost?: { input: number; output: number; cacheRead?: number };
 }
 
 const DEFAULT: Omit<Profile, 'model'> = {
@@ -43,4 +45,20 @@ export function withEnvTemperature(p: Profile, env: Record<string, string | unde
   const raw = env.ANU_TEMPERATURE;
   const t = Number(raw);
   return raw !== undefined && raw.trim() !== '' && Number.isFinite(t) && t >= 0 && t <= 2 ? { ...p, temperature: t } : p;
+}
+
+/**
+ * US dollars for a usage at per-million-token rates; cache hits are part of prompt and billed at cacheRead.
+ * Lives here, not in the models layer, because the agent loop prices its own meter line from the profile
+ * and must not pull the models facade (whose thinking levels read back into the agent) just for arithmetic.
+ */
+export function costOf(u: { prompt: number; completion: number; cacheHit?: number }, cost?: { input: number; output: number; cacheRead?: number }): number {
+  if (!cost) return 0;
+  const hit = Math.min(u.cacheHit ?? 0, u.prompt);
+  return ((u.prompt - hit) * cost.input + hit * (cost.cacheRead ?? cost.input) + u.completion * cost.output) / 1_000_000;
+}
+
+export function formatCost(usd: number): string {
+  if (usd > 0 && usd < 0.01) return '<$0.01';
+  return `$${usd.toFixed(2)}`;
 }

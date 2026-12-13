@@ -14,10 +14,18 @@ export class Ledger {
   constructor(readonly path: string) {
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path)) {
+      // A line cut off mid-append by a crash is skipped, as a torn session line is on load: one bad
+      // line must not make every reader of the file (resume, stats) fail with it.
       this.recs = readFileSync(path, 'utf8')
         .split('\n')
         .filter(Boolean)
-        .map((l) => JSON.parse(l) as LedgerRecord);
+        .flatMap((l) => {
+          try {
+            return [JSON.parse(l) as LedgerRecord];
+          } catch {
+            return [];
+          }
+        });
     }
   }
 

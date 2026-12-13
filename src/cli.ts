@@ -29,7 +29,7 @@ import { learnNew } from './learn/candidates';
 import { PACKAGE_COMMANDS, packagesMain } from './packages/cli';
 import { configMain, docsCmd, learnCmd, libindexCmd, showLedger, trustCmd } from './modes/utility';
 import { listModelsCmd, modelsCmd } from './modes/models-cmd';
-import { exportCmd, gcCmd, importCmd } from './modes/sessions-cmd';
+import { exportCmd, gcCmd, importCmd, statsCmd } from './modes/sessions-cmd';
 import type { CliIO, RunFlags } from './modes/types';
 
 export type { CliIO, RunFlags } from './modes/types';
@@ -61,6 +61,7 @@ const USAGE = `Usage:
   anu export <id|dir> [--html|--jsonl] [-o <file>]   save a session as a web page or a JSONL export
   anu import <file>                      import a JSONL export into this repo
   anu gc [--days <n>] [--dry-run|--yes]  recycle sessions untouched for at least n days (default 30; dry run unless --yes)
+  anu stats [--days <n>]                 token use and outcomes of this machine's sessions (default: last 7 days)
   ${LIBINDEX_USAGE.replace('Usage: ', '')}
 ${EVAL_USAGE}
   anu -p [--model <id>] "<task>"        one headless agent run with your settings (defaults: the 45/45 switches)
@@ -97,6 +98,7 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
   if (argv[0] === 'config') return configMain(argv.slice(1), io);
   if (argv[0] === 'libindex') return libindexCmd(argv.slice(1), io);
   if (argv[0] === 'gc') return gcCmd(argv.slice(1), io);
+  if (argv[0] === 'stats') return statsCmd(argv.slice(1), io);
   if (argv[0] === 'models') return modelsCmd(argv.slice(1), io);
   if (argv[0] === 'export') return exportCmd(argv.slice(1), io);
   if (argv[0] === 'import') return importCmd(argv.slice(1), io);

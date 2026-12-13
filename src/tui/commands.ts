@@ -140,6 +140,41 @@ function shownSettings(env: Env): string {
     .join('\n');
 }
 
+/** Damerau edit distance (an adjacent transposition costs one) between two command names. */
+function editDistance(a: string, b: string): number {
+  const rows: number[][] = [Array.from({ length: b.length + 1 }, (_, i) => i)];
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      let v = Math.min(rows[i - 1]![j]! + 1, cur[j - 1]! + 1, rows[i - 1]![j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, rows[i - 2]![j - 2]! + 1);
+      cur.push(v);
+    }
+    rows.push(cur);
+  }
+  return rows[a.length]![b.length]!;
+}
+
+/**
+ * The closest command name to a typo: a prefix either way, one edit, or two edits that keep a three-letter
+ * shared start (`/rese` for /resume). Two edits from a one-letter start (`/nope` for /name) is a different word.
+ */
+function closestCommand(name: string): string | undefined {
+  let best: { name: string; d: number } | undefined;
+  for (const c of COMMANDS) {
+    for (const cand of [c.name, ...(c.aliases ?? [])]) {
+      if (cand.startsWith(name) || name.startsWith(cand)) return cand;
+      const d = editDistance(name, cand);
+      if (!best || d < best.d) best = { name: cand, d };
+    }
+  }
+  if (!best || best.d > 2) return undefined;
+  if (best.d === 1) return best.name;
+  let shared = 0;
+  while (shared < Math.min(name.length, best.name.length) && name[shared] === best.name[shared]) shared++;
+  return shared >= 3 ? best.name : undefined;
+}
+
 /**
  * Runs input if it is a slash command; returns false when it is not one (the input is a message).
  * Errors are shown as notes, never thrown.
@@ -156,7 +191,8 @@ export async function runCommand(input: string, host: CommandHost): Promise<bool
       await ext.run(arg);
       return true;
     }
-    host.note(`Unknown command /${name}. /help lists them.`, 'yellow');
+    const near = closestCommand(name);
+    host.note(near ? `Unknown command /${name}. Did you mean /${near}? /help lists them.` : `Unknown command /${name}. /help lists them.`, 'yellow');
     return true;
   }
   try {
@@ -476,6 +512,25 @@ const COMMAND_FNS: Record<string, (arg: string, h: CommandHost) => Promise<void>
         `Ledger: ${ledgerOf(h.root, s.runId)}`,
       ].join('\n'),
     );
+  },
+  diff(arg, h) {
+    const turns = h.runtime.turnList();
+    if (!turns.length) return h.note('No messages in this session yet.');
+    const i = turns.length - 1;
+    const p = h.runtime.restorePreview(i);
+    if (p.refused) return h.note(`No file checkpoint to compare with: ${p.refused}`);
+    const filter = arg.trim().replace(/^\.\//, '');
+    const inFilter = (path: string) => !filter || path === filter || path.startsWith(`${filter.replace(/\/$/, '')}/`);
+    const changes = p.changes.filter((c) => inFilter(c.path));
+    const conflicts = p.conflicts.filter(inFilter);
+    if (!changes.length && !conflicts.length) return h.note(filter ? `No changes to ${filter} from the last message.` : 'The last message changed no files.');
+    // Preview counts describe putting the message back (current tree -> before it); the message did the reverse.
+    const lines = [
+      `Files changed by the last message (${i + 1}):`,
+      ...changes.map((c) => `  ${c.path}  ${c.binary ? '(not a text file)' : `+${c.del} −${c.add}`}`),
+      ...conflicts.map((path) => `  ${path}  (changed again since, on the same lines)`),
+    ];
+    h.note(lines.join('\n'));
   },
   ledger(_a, h) {
     const lines = runLedger(h, h.runtime.state().runId)

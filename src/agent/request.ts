@@ -86,11 +86,16 @@ export interface RequestSizes {
 /** The fingerprint a measured prompt count is checked against before it is trusted for this request shape. */
 const requestHashFor = (model: string, meta: RequestMetadata) => hash(`${model}|${meta.systemHash}|${meta.toolsHash}`);
 
-/** The one assembly both turn entry points share, so sizing and sending cannot drift apart. */
+/**
+ * The one assembly both turn entry points share, so sizing and sending cannot drift apart.
+ * Once the server has rejected a request carrying pictures, the stored messages keep them but nothing sent
+ * carries them again: the copy is what changes, so a resume replays the session as it was written.
+ */
 function turnParts(a: State, opts: TurnRequestOptions): { context: Message; tools: ToolSchema[]; request: ChatRequest } {
   const context: Message = { role: 'user', content: turnFacts(a) };
   const tools = schemasFor(a.deps);
-  return { context, tools, request: { messages: [...a.session.messages, context], tools, ...opts } };
+  const stored = a.imagesDropped ? a.session.messages.map((m) => (m.images?.length ? { ...m, images: undefined } : m)) : a.session.messages;
+  return { context, tools, request: { messages: [...stored, context], tools, ...opts } };
 }
 
 const requestOnlyOf = (context: Message, tools: ToolSchema[]) => ({ tools: toolsTokens(tools), harness: estimate(context) });

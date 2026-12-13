@@ -14,8 +14,8 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   message `turn + 1`).
 - **Session**: the conversation file of a run (`session.jsonl`). Append-only records; the live view is rebuilt on load.
 - **Session record**: one JSONL line. `meta`/`start` seed the file, `msg` appends a message, `rebase` is a compaction
-  or fresh start (kept head + where it took over, v2), `truncate` cuts the tail (a repeated reply, a dangling reply on
-  resume), `usage` stores the server's token count with fingerprints of the counted prefix and the request shape
+  or fresh start (kept head + where it took over, v2), `truncate` cuts the tail (a repeated reply; a dangling reply on
+  resume is instead completed with error results for the calls that never answered), `usage` stores the server's token count with fingerprints of the counted prefix and the request shape
   (a mismatch makes the count stale and `tokens()` estimates instead), `state` persists loop counters. `base` is v1 and only ever loaded.
   Every message is written once; a compaction adds a small record instead of the whole array, so the file does not
   grow again with every compaction.
@@ -28,7 +28,7 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   recorded in the ledger and told to the model.
 - **Rewind/undo**: `/rewind` (and `/tree`) put files back. Three-way undo takes a message's own changes out and keeps
   later ones; adjacent changes count as conflicts and the file is left alone unless forced.
-- **Harness context**: request-only state (turn, time left, check, green checkpoint, last edit status and touched files, open todos) appended after the stored
+- **Harness context**: request-only state (turn, time left, context meter, check, green checkpoint, last edit status and touched files, open todos, pictures dropped after a 400/422 rejection) appended after the stored
   prefix. It is rebuilt each turn and never written into the session, so it cannot accumulate or invalidate the cache.
 - **Compaction**: the conversation summarized into a handover note; the note travels in the head message under
   `# Handover note from earlier in this run`, and the next compaction carries the previous note forward. The newest

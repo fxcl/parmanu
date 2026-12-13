@@ -31,7 +31,7 @@ describe('session', () => {
     expect(r.meta?.task).toBe('t');
   });
 
-  test('a reply whose tool calls never got results is dropped on load, and a torn last line is ignored', () => {
+  test('a reply whose tool calls never got results is completed on load, and a torn last line is ignored', () => {
     const p = path();
     const s = new Session(p);
     s.start(META, [sys, user]);
@@ -39,8 +39,10 @@ describe('session', () => {
     s.push(tool('1'));
     s.push(asst('2'));
     appendFileSync(p, '{"k":"msg","m":{"role":"tool"');
-    expect(Session.load(p).messages).toHaveLength(4);
-    expect(Session.load(p).messages).toHaveLength(4);
+    const loaded = Session.load(p);
+    expect(loaded.messages).toHaveLength(6);
+    expect(loaded.messages.at(-1)).toMatchObject({ role: 'tool', toolCallId: '2', isError: true });
+    expect(Session.load(p).messages).toHaveLength(6);
   });
 
   test('a compaction writes only its head: every message stays in the file and the view is rebuilt on load', () => {
@@ -76,16 +78,29 @@ describe('session', () => {
     expect(s.compactions).toBe(0);
   });
 
-  test('a dangling reply found on load is cut with a truncate record, and the cut survives a reload', () => {
+  test('a partially answered batch keeps the answers it has and gets error results for the rest', () => {
     const p = path();
     const s = new Session(p);
     s.start(META, [sys, user]);
     s.push(asst('1'));
     s.push(tool('1'));
-    s.push(asst('2'));
-    Session.load(p);
-    expect(readFileSync(p, 'utf8')).toContain('"k":"truncate"');
-    expect(Session.load(p).messages).toHaveLength(4);
+    s.push({
+      role: 'assistant',
+      content: '',
+      toolCalls: [
+        { id: '2', name: 'read', args: { path: 'a' } },
+        { id: '3', name: 'read', args: { path: 'b' } },
+      ],
+    });
+    s.push(tool('2', 'done'));
+    const loaded = Session.load(p);
+    expect(loaded.messages).toHaveLength(7);
+    expect(loaded.messages[5]).toEqual(tool('2', 'done'));
+    const repaired = loaded.messages.at(-1)!;
+    expect(repaired).toMatchObject({ role: 'tool', toolCallId: '3', isError: true });
+    expect(repaired.content).toContain('interrupted');
+    expect(readFileSync(p, 'utf8')).not.toContain('"k":"truncate"');
+    expect(Session.load(p).messages).toHaveLength(7);
   });
 
   test('a prefix of the file (a fork) replays the view as it was at that line', () => {

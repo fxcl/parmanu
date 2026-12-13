@@ -82,4 +82,46 @@ describe('doctor', () => {
     });
     expect(formatChecks(checks)).toContain('warn  server http://x/v1 answers but does not list m1 (it offers other)');
   });
+
+  test('a base URL carrying credentials is shown without them', async () => {
+    const root = makeRepo({ 'a.txt': 'x\n' });
+    const checks = await doctor({
+      env: { ANU_HOME: mkdtempSync(join(tmpdir(), 'parmanu-doc-')) },
+      root,
+      home: mkdtempSync(join(tmpdir(), 'parmanu-doc-')),
+      version: '1',
+      model: 'm1',
+      baseUrl: 'http://user:hunter2@x/v1?api_key=zzz',
+      listModels: async () => ['m1'],
+      probe: () => 'v',
+    });
+    const text = formatChecks(checks);
+    expect(text).toContain('server http://x/v1 answers; model m1');
+    expect(text).not.toContain('hunter2');
+    expect(text).not.toContain('zzz');
+    expect(text).not.toContain('user:');
+  });
+
+  test('disk usage names the home and project .anu sizes', async () => {
+    const root = makeRepo({ 'a.txt': 'x\n' });
+    const home = mkdtempSync(join(tmpdir(), 'parmanu-doc-'));
+    const anuHome = join(home, '.anu');
+    mkdirSync(join(anuHome, 'runs', 'r1'), { recursive: true });
+    writeFileSync(join(anuHome, 'runs', 'r1', 'session.jsonl'), 'x'.repeat(2048));
+    mkdirSync(join(root, '.anu', 'runs', 'r1'), { recursive: true });
+    writeFileSync(join(root, '.anu', 'runs', 'r1', 'ledger.jsonl'), 'y'.repeat(512));
+    const checks = await doctor({
+      env: { ANU_HOME: anuHome },
+      root,
+      home,
+      version: '1',
+      model: 'm1',
+      baseUrl: 'http://x/v1',
+      listModels: async () => ['m1'],
+      probe: () => 'v',
+    });
+    const text = formatChecks(checks);
+    expect(text).toContain(`disk: ${anuHome}: 2.0 KB`);
+    expect(text).toContain(`disk: ${join(root, '.anu')}: 512 B`);
+  });
 });

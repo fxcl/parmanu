@@ -5,7 +5,7 @@ import { type AgentDeps, DEFAULT_THINK, resumeAgent, runAgent, thinkFromEnv, ada
 import { Session } from '../../src/agent/session';
 import { HeadlessAsker } from '../../src/ask/asker';
 import { Ledger } from '../../src/ledger/ledger';
-import { ContextOverflowError, InfraError } from '../../src/llm/client';
+import { ContextOverflowError, InfraError, RequestRejectedError } from '../../src/llm/client';
 import { profileFor } from '../../src/llm/profiles';
 import type { ChatRequest, ChatResult, LLM, ToolCall } from '../../src/llm/types';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
@@ -849,6 +849,48 @@ export function mul(a, b) {
     const carried = asks.filter((r) => r.messages.at(-1)!.content.includes('previous handover note'));
     expect(carried.length).toBeGreaterThanOrEqual(1);
     expect(carried.some((r) => r.messages.at(-1)!.content.includes('add() subtracts; fix in math.js line 2.'))).toBe(true);
+  });
+
+  test('a server that rejects images with 400 gets the same turn again without them, once, and the model is told', async () => {
+    const s = setup();
+    const seen: ChatRequest[] = [];
+    const llm: LLM = {
+      async chat(req) {
+        seen.push(structuredClone(req));
+        if (req.messages.some((m) => m.images?.length)) throw new RequestRejectedError('LLM request rejected: HTTP 400', 400);
+        const base = { content: '', parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+        // The first accepted reply edits and registers the check; the second finishes verified.
+        return seen.length < 3
+          ? { ...base, toolCalls: [{ id: 'c1', name: 'set_check', args: { cmd: CHECK } }, { id: 'c2', name: 'edit', args: { path: 'math.js', old: 'return a - b;', new: 'return a + b;' } }] }
+          : { ...base, toolCalls: [{ id: 'finish', name: 'finish', args: { summary: 'done' } }] };
+      },
+    };
+    const res = await runAgent(s.deps(llm), 'Fix add in math.js', [{ mime: 'image/png', data: 'aGVsbG8=' }]);
+    expect(res.status).toBe('done');
+    // One rejected physical request, then the same turn accepted without pictures, then the finish.
+    expect(seen).toHaveLength(3);
+    expect(seen[0]!.messages.some((m) => m.images?.length)).toBe(true);
+    expect(seen[1]!.messages.some((m) => m.images?.length)).toBe(false);
+    expect(seen[2]!.messages.some((m) => m.images?.length)).toBe(false);
+    expect(seen[1]!.messages.at(-1)!.content).toContain('Images dropped');
+    expect(s.ledger.ofType('request_sanitized')).toEqual([expect.objectContaining({ status: 400, dropped: 'images' })]);
+    // The stored session keeps the pictures; only what is sent changed.
+    expect(Session.load(s.deps(llm).sessionPath).messages.some((m) => m.images?.length)).toBe(true);
+  });
+
+  test('a 400 rejection with nothing to sanitize ends the run instead of retrying in a loop', async () => {
+    const s = setup();
+    let asks = 0;
+    const llm: LLM = {
+      async chat() {
+        asks++;
+        throw new RequestRejectedError('LLM request rejected: HTTP 400', 400);
+      },
+    };
+    const res = await runAgent(s.deps(llm), 'Fix add in math.js');
+    expect(res.status).toBe('infra_error');
+    expect(asks).toBe(1);
+    expect(s.ledger.ofType('request_sanitized')).toHaveLength(0);
   });
 });
 

@@ -1,4 +1,4 @@
-import { ContextOverflowError, InfraError } from './client';
+import { ContextOverflowError, InfraError, RequestRejectedError } from './client';
 import { isContextOverflow, PAYMENT_REQUIRED } from './errors';
 import { uniqueCallIds } from './toolparse';
 import type { Delta } from './stream';
@@ -154,7 +154,7 @@ export class AnthropicClient implements LLM {
         }
         const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
         if (!retryable) {
-          throw new InfraError(`LLM request rejected: ${res.status === 402 ? PAYMENT_REQUIRED : lastErr}`);
+          throw new RequestRejectedError(`LLM request rejected: ${res.status === 402 ? PAYMENT_REQUIRED : lastErr}`, res.status);
         }
         afterMs = retryAfterMs(res.headers);
       } catch (e) {

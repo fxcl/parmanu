@@ -84,6 +84,7 @@ Finer controls for those switches, for tuning and evals:
 | `ANU_RESTART_TOKENS` | `16000` | the conversation must be at least this long before a restart |
 | `ANU_RESTART_MAX` | `2` | restarts per run |
 | `ANU_ADAPTIVE_THINK` | `0` | `1`: on a model served with reasoning off, ask it to think on the turns that plan a fix |
+| `ANU_PROGRESS_NUDGE` | `0` | `1`: after five turns of tool calls with no text to you, the harness state asks the model to say what it is doing; off unless set |
 
 ## Library index
 
@@ -173,13 +174,19 @@ A model takes pictures only when its `models.json` entry says so: `"input": ["te
 
 Reading the clipboard uses PowerShell on Windows, `osascript` on macOS, and `wl-paste` or `xclip` on Linux.
 
+If the server refuses a request carrying pictures (HTTP 400/422), parmanu sends that turn once more without them,
+says so in the model's harness state, and leaves pictures out of later requests in the run. The pictures stay in
+the saved session; only what is sent changes.
+
 ## Model catalog
 
 parmanu ships a trimmed offline snapshot of the models.dev catalog (context window, output limit, reasoning,
-input modalities; about 100 KB). When a model you pick has no `models.json` entry for those fields, the catalog
+input modalities and prices; about 130 KB). When a model you pick has no `models.json` entry for those fields, the catalog
 fills them in — a value you set in `models.json` always wins, and on your local server the probed window and
-`ANU_CTX` still govern, since the server was started with a context size of its own. Refresh the snapshot
-explicitly with `anu models --sync`, which downloads models.dev and writes `~/.anu/catalog.json`; a failed
+`ANU_CTX` still govern, since the server was started with a context size of its own. A catalog price fills
+a hosted model's `cost` the same way (a manual `cost` in `models.json` wins; local models get none), and the
+model then sees its running cost in its harness state; a model with no known price shows no cost at all.
+Refresh the snapshot explicitly with `anu models --sync`, which downloads models.dev and writes `~/.anu/catalog.json`; a failed
 sync keeps the copy you have. Nothing downloads on its own.
 
 ## Keys

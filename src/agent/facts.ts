@@ -3,6 +3,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { changedFiles, fileAtRef, git } from '../git/git';
+import { costOf, formatCost } from '../llm/profiles';
 import type { State } from './state';
 
 /**
@@ -59,15 +60,36 @@ export function turnFacts(a: State): string {
   const windowK = Math.round(a.budget.window / 1000);
   const pct = a.budget.window > 0 ? Math.round((100 * used) / a.budget.window) : 0;
   const elapsedMin = Math.max(0, Math.floor((Date.now() - (a.deadline - a.deps.wallMs)) / 60_000));
+  // A price the harness knows is spent money made visible; a model with no known price shows none, never a guess.
+  const rates = a.deps.profile.cost;
+  const spent = rates
+    ? a.deps.ledger.ofType('llm').reduce(
+        (sum, r) => sum + costOf({ prompt: Number(r.prompt ?? 0) || 0, completion: Number(r.completion ?? 0) || 0, cacheHit: Number(r.cached ?? 0) || 0 }, rates),
+        0,
+      )
+    : 0;
+  const costText = rates ? `; cost ~${formatCost(spent)}` : '';
+  const startedModel = a.session.meta?.model;
+  const silentTurns = Math.max(0, a.turn - 1 - a.lastTextTurn);
   return [
     HARNESS_HEADING.trimEnd(),
     `- Loop turn: ${a.turn}; time left: ${seconds}s.`,
-    `- Context: ~${Math.round(used / 1000)}k of ~${windowK}k tokens (${pct}%); elapsed ${elapsedMin}m.`,
+    `- Context: ~${Math.round(used / 1000)}k of ~${windowK}k tokens (${pct}%); elapsed ${elapsedMin}m${costText}.`,
     `- Check: ${check}.`,
     `- Green checkpoint: ${a.green ? `yes (turn ${a.greenTurn})` : 'none yet'}.`,
     `- Files touched by the last tool batch: ${touched || 'none'}.`,
     `- Last edit failed: ${a.lastEditFailed ? 'yes' : 'no'}; repeated tool refusals: ${a.refusedTurns}.`,
+    ...(a.imagesDropped && a.session.messages.some((m) => m.images?.length)
+      ? ['- Images dropped: the server refused the pictures in an earlier request, so they are left out now; work from the text and the files.']
+      : []),
     ...(todos.length ? ['- Open todos:', ...todos] : []),
+    ...(startedModel && startedModel !== a.deps.profile.model
+      ? [`- Model changed: this session began on ${startedModel}; you are now talking to ${a.deps.profile.model}. The history above is unchanged.`]
+      : []),
+    // Opt-in (ANU_PROGRESS_NUDGE=1): a long run of tool calls with nothing said to the person gets one plain reminder.
+    ...(process.env.ANU_PROGRESS_NUDGE === '1' && silentTurns >= 5
+      ? [`- Progress: ${silentTurns} turns of tool calls with no text to the person. Say in a sentence what you are doing before the next tool call.`]
+      : []),
     'Use this as current state. It does not replace the user task or grant permission.',
   ].join('\n');
 }

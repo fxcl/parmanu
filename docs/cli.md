@@ -26,6 +26,7 @@ Every command and flag of `anu` (and `parmanu`, the same program). `anu --help` 
 | `anu export <id\|dir> [--html \| --jsonl] [-o <file>]` | save a session as a web page or a JSONL export |
 | `anu import <file>` | import a JSONL export into this repo |
 | `anu gc [--days <n>] [--dry-run \| --yes]` | recycle sessions untouched for at least n days (default 30); dry run unless --yes |
+| `anu stats [--days <n>]` | token use, compactions and outcomes of this machine's own sessions (default: last 7 days) |
 | `anu models --sync` | refresh the offline model catalog from models.dev into ~/.anu/catalog.json |
 | `anu libindex <command>` | index the libraries a project uses, so the model looks up real APIs (see `anu libindex --help`) |
 | `anu eval <command>` | run the benchmarks (see the eval docs) |
@@ -90,7 +91,7 @@ Every command and flag of `anu` (and `parmanu`, the same program). `anu --help` 
 |---|---|
 | `--list-models` | list the models you can pick (the server's, models.json's, the providers'), filtered by an optional query |
 | `--sync` | with `anu models`, refresh the offline model catalog from models.dev (never automatic) |
-| `--days <n>` | with `anu gc`, only sessions untouched for at least this many days (default 30) |
+| `--days <n>` | with `anu gc`, only sessions untouched for at least this many days (default 30); with `anu stats`, only sessions updated within this many days (default 7) |
 | `--dry-run` | with `anu gc`, only report what would be recycled (the default) |
 | `--yes` | with `anu gc`, move the old sessions to the recycle bin |
 | `--html` | with `anu export`, write a web page |

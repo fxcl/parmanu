@@ -10,6 +10,17 @@ export class InfraError extends Error {}
 /** The server says the prompt no longer fits the model's context window, so sending the same prompt again cannot help. */
 export class ContextOverflowError extends InfraError {}
 
+/**
+ * The server rejected this one request (a non-retryable 4xx), as opposed to being unreachable or failing.
+ * The status travels with the error so the loop can tell a shape problem it may sanitize away (400/422,
+ * typically pictures the endpoint refuses) from a wrong URL or model (404), which resending cannot fix.
+ */
+export class RequestRejectedError extends InfraError {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export interface ClientOptions {
   baseUrl: string;
   apiKey?: string;
@@ -198,7 +209,7 @@ export class OpenAIClient implements LLM {
               : res.status === 404
                 ? `${shownUrl(this.o.baseUrl)} has no chat/completions endpoint or does not serve the model ${this.o.profile.model}; check --base-url (it usually ends in /v1) and the model name`
                 : lastErr;
-          throw new InfraError(`LLM request rejected: ${rejected}`);
+          throw new RequestRejectedError(`LLM request rejected: ${rejected}`, res.status);
         }
         afterMs = retryAfterMs(res.headers);
       } catch (e) {

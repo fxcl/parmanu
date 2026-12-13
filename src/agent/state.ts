@@ -146,6 +146,8 @@ export interface State {
   finishRejected: boolean;
   /** The server turned a prompt away as too long and the conversation was compacted for it. Once a run. */
   overflowed: boolean;
+  /** The server rejected a request carrying pictures (400/422): pictures are left out of what is sent from now on. */
+  imagesDropped: boolean;
   /** An automatic compaction would not have shrunk the conversation, so it was skipped until real growth re-arms it. */
   compactBlocked: boolean;
   /** Conversation size in tokens when compaction was blocked; automatic compaction retries past it plus real growth. */
@@ -196,6 +198,8 @@ export interface State {
   lastScore: number;
   /** The task message as first sent (x): every pass starts from it, byte for byte. */
   packet: string;
+  /** The last loop turn whose reply carried text to the person; the progress nudge counts silent turns from here. */
+  lastTextTurn: number;
 }
 
 export const persisted = (a: State) => ({
@@ -208,6 +212,7 @@ export const persisted = (a: State) => ({
   idle: a.idle,
   nudged: a.nudged,
   finishRejected: a.finishRejected,
+  imagesDropped: a.imagesDropped,
   ratchet: a.ratchet,
   ratchetWarned: a.ratchetWarned,
   checkTurn: a.checkTurn,
@@ -217,6 +222,7 @@ export const persisted = (a: State) => ({
   loopPass: a.looper?.pass,
   loopNote: a.looper?.note,
   packet: a.packet,
+  lastTextTurn: a.lastTextTurn,
 });
 
 function makeCtx(deps: AgentDeps, asker: Asker): ToolContext {
@@ -251,6 +257,7 @@ export function newState(deps: AgentDeps, session: Session, task: string, base: 
     nudged: false,
     finishRejected: false,
     overflowed: false,
+    imagesDropped: false,
     compactBlocked: false,
     compactBlockedAt: 0,
     ratchet: [],
@@ -284,6 +291,7 @@ export function newState(deps: AgentDeps, session: Session, task: string, base: 
     callsites: (deps.callsite ?? callSiteFromEnv(process.env)) ? new CallSiteTracker() : null,
     hang: (deps.hang ?? hangFromEnv(process.env)) ? new HangGuard() : null,
     why: deps.why ?? whyFromEnv(process.env),
+    lastTextTurn: 0,
     designer: (() => {
       const o = deps.design !== undefined ? deps.design : designFromEnv(process.env);
       return o ? new Designer(o) : null;
@@ -338,6 +346,7 @@ export function restoreState(a: State, st: Persisted): void {
   a.idle = st.idle ?? 0;
   a.nudged = st.nudged ?? false;
   a.finishRejected = st.finishRejected ?? false;
+  a.imagesDropped = st.imagesDropped ?? false;
   a.ratchet = st.ratchet ?? [];
   a.ratchetWarned = st.ratchetWarned ?? false;
   a.checkTurn = st.checkTurn ?? null;
@@ -351,6 +360,7 @@ export function restoreState(a: State, st: Persisted): void {
       }))
     : writtenFromLedger(a.deps.ledger, a.deps.root);
   a.packet = st.packet ?? taskMessage(a.task, repoOverview(a.deps.root, 1500), a.deps.window) + projectCheckNote(a.deps);
+  a.lastTextTurn = st.lastTextTurn ?? 0;
   if (a.looper) {
     a.looper.pass = st.loopPass ?? 1;
     a.looper.note = st.loopNote ?? '';

@@ -15,6 +15,7 @@ export function profileForModel(m: ModelDef): Profile {
     ...(m.temperature !== undefined ? { temperature: m.temperature } : {}),
     ...(m.toolMode ? { toolMode: m.toolMode } : {}),
     ...(m.chatTemplateKwargs ? { chatTemplateKwargs: { ...p.chatTemplateKwargs, ...m.chatTemplateKwargs } } : {}),
+    ...(m.cost ? { cost: m.cost } : {}),
   };
 }
 

@@ -1,9 +1,10 @@
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { Ledger } from '../ledger/ledger';
 import { exportHtml, exportJsonl, importJsonl } from '../sessions/export';
 import { humanBytes, runGc } from '../sessions/gc';
-import { registerRunsDir, resolveSession } from '../sessions/index';
+import { listSessions, registerRunsDir, resolveSession } from '../sessions/index';
 import type { CliIO } from './types';
 
 /** `export`, `import` and `gc`: session files in and out of the runs dir. */
@@ -57,6 +58,57 @@ export function importCmd(args: string[], io: CliIO): number {
     io.err(`parmanu: ${(e as Error).message}`);
     return 1;
   }
+}
+
+/**
+ * `anu stats [--days <n>]`: what this machine's own sessions cost and how they ended, from their ledgers.
+ * Only parmanu's records are read; another tool's logs stay theirs.
+ */
+export function statsCmd(args: string[], io: CliIO): number {
+  let p;
+  try {
+    p = parseArgs({ args, allowPositionals: true, options: { days: { type: 'string' } } });
+  } catch (e) {
+    io.err(`${(e as Error).message}\nUsage: anu stats [--days <n>]`);
+    return 1;
+  }
+  const days = p.values.days === undefined ? 7 : Number(p.values.days);
+  if (!Number.isInteger(days) || days < 0 || p.positionals.length) {
+    io.err('Usage: anu stats [--days <n>]');
+    return 1;
+  }
+  const root = resolve(io.cwd);
+  registerRunsDir(io.env, join(root, '.anu', 'runs'));
+  const since = Date.now() - days * 86_400_000;
+  const sessions = listSessions(io.env).filter((s) => s.updated >= since);
+  let requests = 0;
+  let tokensIn = 0;
+  let tokensOut = 0;
+  let compactions = 0;
+  let sanitized = 0;
+  const finished = new Map<string, number>();
+  for (const s of sessions) {
+    const file = join(s.dir, 'ledger.jsonl');
+    if (!existsSync(file)) continue;
+    for (const r of new Ledger(file).all()) {
+      if (r.t === 'llm') {
+        requests++;
+        tokensIn += Number(r.prompt ?? 0) || 0;
+        tokensOut += Number(r.completion ?? 0) || 0;
+      } else if (r.t === 'compact') compactions++;
+      else if (r.t === 'request_sanitized') sanitized++;
+      else if (r.t === 'final') {
+        const status = String(r.status ?? 'unknown');
+        finished.set(status, (finished.get(status) ?? 0) + 1);
+      }
+    }
+  }
+  const n = (v: number) => v.toLocaleString('en-US');
+  io.out(`Sessions (last ${days} days): ${sessions.length}`);
+  io.out(`Model requests: ${requests} (${n(tokensIn)} tokens in, ${n(tokensOut)} out)`);
+  io.out(`Compactions: ${compactions}; sanitized retries: ${sanitized}`);
+  io.out(finished.size ? `Finished: ${[...finished.entries()].map(([k, v]) => `${k} ${v}`).join(', ')}` : 'Finished: none');
+  return 0;
 }
 
 /** `anu gc [--days <n>] [--dry-run|--yes]`: recycle sessions untouched for at least n days; a preview unless --yes. */

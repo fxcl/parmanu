@@ -25,6 +25,7 @@ export const COMMANDS: Command[] = [
   { name: 'import', help: 'open an exported session: /import <path>' },
   { name: 'share', help: 'upload this session as a secret GitHub gist' },
   { name: 'ledger', help: "this session's progress log" },
+  { name: 'diff', help: 'files the last message changed: /diff [path]' },
   { name: 'context', help: 'what fills the context window: system prompt, tools, messages, memory files' },
   { name: 'cost', help: 'tokens and cost of this session' },
   { name: 'doctor', help: 'check the install, git, bash, settings, the model server and MCP' },

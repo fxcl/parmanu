@@ -113,6 +113,39 @@ describe('runCommand', () => {
     expect(notes).toEqual(['Unknown command /nope. /help lists them.']);
   });
 
+  test('a mistyped command offers the closest one', async () => {
+    const { h, notes } = host();
+    await runCommand('/hep', h);
+    expect(notes.at(-1)).toBe('Unknown command /hep. Did you mean /help? /help lists them.');
+    await runCommand('/modle', h);
+    expect(notes.at(-1)).toContain('Did you mean /model?');
+    await runCommand('/rese', h);
+    expect(notes.at(-1)).toContain('Did you mean /resume?');
+  });
+
+  test('/diff lists what the last message changed, optionally for one path', async () => {
+    const { h, notes } = host();
+    // Preview counts are the undo direction (current tree -> before the message); /diff shows the message's own.
+    h.runtime.restorePreview = () => ({
+      whole: false,
+      changes: [
+        { path: 'src/a.ts', add: 3, del: 12, binary: false },
+        { path: 'src/b.ts', add: 0, del: 1, binary: false },
+        { path: 'img.png', add: 0, del: 0, binary: true },
+      ],
+      conflicts: ['src/c.ts'],
+    });
+    await runCommand('/diff', h);
+    expect(notes.at(-1)).toContain('src/a.ts  +12 −3');
+    expect(notes.at(-1)).toContain('src/c.ts  (changed again since, on the same lines)');
+    expect(notes.at(-1)).toContain('img.png  (not a text file)');
+    await runCommand('/diff src/a.ts', h);
+    expect(notes.at(-1)).toContain('src/a.ts');
+    expect(notes.at(-1)).not.toContain('src/b.ts');
+    await runCommand('/diff nope.ts', h);
+    expect(notes.at(-1)).toContain('No changes to nope.ts');
+  });
+
   test('/help lists every command; /quit and /exit quit', async () => {
     const { h, notes, calls } = host();
     await runCommand('/help', h);

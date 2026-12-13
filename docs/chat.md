@@ -41,6 +41,7 @@ around the project and write an `AGENTS.md`.
   request-only harness state (current check, time left and open todos), and the memory files, with a bar and the free
   space. Estimates use the same request budget as the agent; the server's last count is shown separately.
 - `/cost` shows the tokens in and out of this session, and the cost when the model has a price.
+- `/diff [path]` lists the files the last message changed, with added and removed lines per file (a path limits it to that file or directory). A mistyped command name offers the closest command.
 - `/doctor` checks the install: the version, git, bash, the settings files, the model server (and whether it lists
   the model), the MCP servers and the context files.
 

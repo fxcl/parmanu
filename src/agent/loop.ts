@@ -7,7 +7,7 @@ import { trimOutput } from '../capsule/trim';
 import type { RunResult, RunStatus } from '../run/types';
 import { changedFiles, fileAtRef, git, isRepo, snapshotBaseline } from '../git/git';
 import { Interrupted } from '../llm/abortable';
-import { ContextOverflowError, InfraError } from '../llm/client';
+import { ContextOverflowError, InfraError, RequestRejectedError } from '../llm/client';
 import type { ChatResult, ImagePart, Message, ToolCall } from '../llm/types';
 import { ledgerHint, libraryNote } from '../libindex/hints';
 import { startRace } from './race';
@@ -331,6 +331,19 @@ async function loop(a: State): Promise<RunResult> {
         await compact(a, 'overflow');
         continue;
       }
+      // A 400/422 over pictures the endpoint refuses: send the same turn once without them. The stored
+      // session keeps the pictures; only what is sent changes, and the model is told in the harness facts.
+      if (
+        e instanceof RequestRejectedError &&
+        (e.status === 400 || e.status === 422) &&
+        !a.imagesDropped &&
+        a.session.messages.some((m) => m.images?.length)
+      ) {
+        a.imagesDropped = true;
+        deps.ledger.append('request_sanitized', { status: e.status, dropped: 'images', turn: a.turn });
+        a.turn--;
+        continue;
+      }
       throw e;
     }
     if (!r) {
@@ -355,6 +368,7 @@ async function loop(a: State): Promise<RunResult> {
       ...(r.cache ? { cached: r.cache.hit } : {}),
     });
     a.deep = false;
+    if (r.content.trim()) a.lastTextTurn = a.turn;
 
     if (r.toolCalls.length === 0) {
       a.noCall++;
