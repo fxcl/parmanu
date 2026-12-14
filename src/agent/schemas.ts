@@ -16,8 +16,15 @@ const LIB_SCHEMAS = [...SCHEMAS.slice(0, TOOLS.length), lookupTool.schema, ...SC
 /** lookup is offered only when the run has a library index. */
 const FULL = { plain: fullSchemas(SCHEMAS), lib: fullSchemas(LIB_SCHEMAS) };
 export type PromptMode = 'short' | 'long' | 'full' | 'freehand';
-export const promptModeFromEnv = (env: Record<string, string | undefined>): PromptMode =>
-  env.ANU_PROMPT === 'full' ? 'full' : env.ANU_PROMPT === 'long' ? 'long' : env.ANU_PROMPT === 'freehand' ? 'freehand' : 'short';
+export const promptModeFromEnv = (env: Record<string, string | undefined>): PromptMode => {
+  if (env.ANU_PROMPT === 'freehand') {
+    // Freehand drops the method scaffolding small models need (prompt.ts); say so where it is switched on, so an
+    // inherited or copied ANU_PROMPT=freehand does not silently degrade a small local model.
+    console.warn('ANU_PROMPT=freehand: minimal guidance meant for eval comparison on capable models; do not use it with small local models, which need the method scaffolding it drops.');
+    return 'freehand';
+  }
+  return env.ANU_PROMPT === 'full' ? 'full' : env.ANU_PROMPT === 'long' ? 'long' : 'short';
+};
 export const modeOf = (deps: AgentDeps): PromptMode => deps.promptMode ?? 'short';
 // A subagent's role outranks the run's prompt mode here too (prompt.ts picks its guide the same way), so a
 // chat subagent inheriting promptMode 'full' from its parent does not pay for full tool descriptions.

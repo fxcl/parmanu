@@ -42,6 +42,9 @@ parmanu is maintained by one person. Every pull request costs review time, so th
 - Use the existing style, `type(scope): what changed`, in lowercase and the present tense. For example: `fix(packages): read the "parmanu" key in package.json`. The types are `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci` and `chore`.
 - Sign off every commit (`git commit -s`). That certifies the [Developer Certificate of Origin](https://developercertificate.org/): you wrote the change, or have the right to submit it under this project's licence.
 - Pull requests are squash-merged, so the title becomes the commit message. Write it in the same style.
+- Keep a single commit to roughly 600 added lines or less where you can. When a change touches independent surfaces, split it into separate commits per surface rather than one combined commit, so each part can be reviewed and reverted on its own.
+- A non-trivial commit needs a body that explains why, not only a title. A title that just says a big refactor or absorption happened, with no body, is not enough.
+- A large commit must carry its own test evidence in the commit or pull request body: the commands run and their results, stated so the change can be assessed — and, if needed, reverted — independently of everything around it.
 
 ## Code
 

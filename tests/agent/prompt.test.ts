@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { FULL_GUIDE, FULL_TOOL_DOCS, SUBAGENT_GUIDE } from '../../src/agent/fullprompt';
 import { COMPACT_REQUEST, LONG_GUIDE, promptSections, SPLIT_COMPACT_REQUEST, type PromptSectionsMode } from '../../src/agent/prompt';
 import { systemFor } from '../../src/agent/prompt';
-import { schemasFor } from '../../src/agent/schemas';
+import { promptModeFromEnv, schemasFor } from '../../src/agent/schemas';
 import type { AgentDeps } from '../../src/agent/state';
 
 /** The joined standing instructions, exactly as production assembles them. */
@@ -105,6 +105,22 @@ test('the full prompt replaces the long guide, and every agent tool gets a long 
   expect(promptModeFromEnv({ ANU_PROMPT: 'long' })).toBe('long');
   expect(promptModeFromEnv({ ANU_PROMPT: 'freehand' })).toBe('freehand');
   expect(promptModeFromEnv({})).toBe('short');
+});
+
+test('ANU_PROMPT=freehand warns at runtime, and no other mode does', () => {
+  const warned: string[] = [];
+  const orig = console.warn;
+  console.warn = (...args: unknown[]) => warned.push(args.map(String).join(' '));
+  try {
+    expect(promptModeFromEnv({ ANU_PROMPT: 'freehand' })).toBe('freehand');
+    expect(promptModeFromEnv({ ANU_PROMPT: 'full' })).toBe('full');
+    expect(promptModeFromEnv({})).toBe('short');
+  } finally {
+    console.warn = orig;
+  }
+  expect(warned).toHaveLength(1);
+  expect(warned[0]).toContain('freehand');
+  expect(warned[0]).toContain('small local models');
 });
 
 test('freehand mode drops the method scaffolding but keeps authority and rules', () => {
