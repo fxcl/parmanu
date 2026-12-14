@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WHY, failures, whyFromEnv, whyNote } from '../../src/agent/why';
+import { WHY, failures, whyNote } from '../../src/agent/why';
+import { policiesFromEnv } from '../../src/agent/loop';
 
 // Trimmed from real failing runs in the polyglot image.
 const GO = [
@@ -215,7 +216,7 @@ describe('failure reasons', () => {
   });
 
   test('off unless ANU_WHY=1', () => {
-    expect(whyFromEnv({})).toBe(false);
-    expect(whyFromEnv({ ANU_WHY: '1' })).toBe(true);
+    expect(policiesFromEnv({}).why).toBe(false);
+    expect(policiesFromEnv({ ANU_WHY: '1' }).why).toBe(true);
   });
 });

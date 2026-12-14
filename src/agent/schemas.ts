@@ -25,7 +25,13 @@ export const promptModeFromEnv = (env: Record<string, string | undefined>): Prom
   }
   return env.ANU_PROMPT === 'full' ? 'full' : env.ANU_PROMPT === 'long' ? 'long' : 'short';
 };
-export const modeOf = (deps: AgentDeps): PromptMode => deps.promptMode ?? 'short';
+export const modeOf = (deps: AgentDeps): PromptMode => {
+  const mode = deps.promptMode ?? 'short';
+  // Full mode's system prompt plus full tool descriptions measure ~8.3k tokens, over half of a 16k window and
+  // all of an 8k one; below 32k the run gets the long guide instead, in prompt and schemas together (both read
+  // the mode here). An unknown window (0) keeps the requested mode.
+  return mode === 'full' && deps.window > 0 && deps.window < 32768 ? 'long' : mode;
+};
 // A subagent's role outranks the run's prompt mode here too (prompt.ts picks its guide the same way), so a
 // chat subagent inheriting promptMode 'full' from its parent does not pay for full tool descriptions.
 const baseSchemas = (deps: AgentDeps) =>
@@ -51,18 +57,18 @@ export const schemasFor = (deps: AgentDeps) => (deps.only ? allSchemas(deps).fil
 /** Other names a small model writes for a required argument, by that argument's name. */
 const ARG_ALIASES: Record<string, string[]> = { cmd: ['command'] };
 
+/** One alias copy or scalar coercion withArgAliasesTracked performed, by name and value type only: never the value,
+ * which may be a credential or file content the run's ledger should not carry. */
+export interface ArgAdjustment { kind: 'alias' | 'coerce'; from: string; to: string; fromType: string; toType: string }
+
 /**
  * The call's arguments normalized for the hooks, the permission check and the tool itself: an alias copied to
  * the required name it stands for (`command` must not reach them as a call with no `cmd`), and a scalar the
  * model wrote as a string coerced to the type its schema declares. validateArgs already accepts numeric
  * strings, but tools disagree on coercing them (fs does, bash's timeout_s does not), so the conversion
  * happens once, here. A string that does not parse is left alone for validateArgs to reject by name.
+ * Also returns what it changed, so callers can ledger the adjustment without re-deriving it.
  */
-/** One alias copy or scalar coercion withArgAliases performed, by name and value type only: never the value,
- * which may be a credential or file content the run's ledger should not carry. */
-export interface ArgAdjustment { kind: 'alias' | 'coerce'; from: string; to: string; fromType: string; toType: string }
-
-/** withArgAliases plus what it changed, so callers can ledger the adjustment (checks.ts) without re-deriving it. */
 export function withArgAliasesTracked(schema: ToolSchema, args: Record<string, unknown>): { args: Record<string, unknown>; adjustments: ArgAdjustment[] } {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return { args, adjustments: [] };
   const adjustments: ArgAdjustment[] = [];
@@ -97,10 +103,6 @@ export function withArgAliasesTracked(schema: ToolSchema, args: Record<string, u
     }
   }
   return { args: out, adjustments };
-}
-
-export function withArgAliases(schema: ToolSchema, args: Record<string, unknown>): Record<string, unknown> {
-  return withArgAliasesTracked(schema, args).args;
 }
 
 /** Ledger one call's alias/coercion adjustments on the run ledger, so a surprising rescue is visible after the fact. */

@@ -57,6 +57,21 @@ test('a replaced subagent system still gets the narrow scope and authority bound
   expect(systemFor({ ...base, role: 'main' }, '')).not.toContain('# Subagent scope');
 });
 
+test('full mode downgrades to long on a small window, in the system prompt and the tool schemas together', () => {
+  const base = {
+    root: '/tmp', contextFiles: false, includeGlobal: false, promptMode: 'full',
+    ledger: { ofType: () => [], append: () => undefined },
+  } as unknown as AgentDeps;
+  const small = { ...base, window: 8192 };
+  expect(systemFor(small, '')).not.toContain(FULL_GUIDE);
+  expect(systemFor(small, '')).toContain(LONG_GUIDE);
+  expect(JSON.stringify(schemasFor(small))).not.toContain(FULL_TOOL_DOCS.bash?.slice(0, 80) ?? 'no-match');
+  // An unknown window (0) keeps the explicit mode, and a window that can carry full keeps it too.
+  expect(systemFor({ ...base, window: 0 }, '')).toContain(FULL_GUIDE);
+  expect(systemFor({ ...base, window: 32768 }, '')).toContain(FULL_GUIDE);
+  expect(JSON.stringify(schemasFor({ ...base, window: 32768 }))).toContain(FULL_TOOL_DOCS.bash?.slice(0, 80) ?? 'no-match');
+});
+
 test('compaction asks for the constraints, dead ends and exact next action needed to continue', () => {
   for (const heading of ['## Goal and constraints', '## Current status', '## Findings and decisions', '## Files and changes', '## Verification', '## Dead ends', '## Next action']) {
     expect(COMPACT_REQUEST).toContain(heading);

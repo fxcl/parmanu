@@ -22,9 +22,6 @@ import { costOf } from '../llm/profiles';
 import { loopFromEnv } from './looper';
 import { restartFromEnv } from './restart';
 import { designFromEnv } from './design';
-import { callSiteFromEnv } from './callsite';
-import { hangFromEnv } from './hang';
-import { whyFromEnv } from './why';
 import { atCheckpoint, restoreCheckpoint, takeCheckpoint } from './checkpoint';
 import { compact, maybeCompact } from './compaction';
 import { adoptBest, designPass, loopPass, restartPass, thrashNote } from './recovery';
@@ -217,9 +214,9 @@ export function policiesFromEnv(env: Record<string, string | undefined>): Pick<A
     loop: loopFromEnv(env),
     restart: restartFromEnv(env),
     design: designFromEnv(env),
-    callsite: callSiteFromEnv(env),
-    hang: hangFromEnv(env),
-    why: whyFromEnv(env),
+    callsite: env.ANU_CALLSITE === '1',
+    hang: env.ANU_HANG === '1',
+    why: env.ANU_WHY === '1',
     adaptiveThink: adaptiveThinkFromEnv(env),
     thrash: env.ANU_THRASH !== '0',
     progressNudge: env.ANU_PROGRESS_NUDGE === '1',

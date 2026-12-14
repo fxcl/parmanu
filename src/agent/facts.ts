@@ -82,9 +82,13 @@ export function turnFacts(a: State): string {
     `- Loop turn: ${a.turn}; time left: ${seconds}s.`,
     `- Context: ~${Math.round(used / 1000)}k of ~${windowK}k tokens (${pct}%); elapsed ${elapsedMin}m${costText}.`,
     `- Check: ${check}.`,
-    `- Green checkpoint: ${a.green ? `yes (turn ${a.greenTurn})` : 'none yet'}.`,
+    // No-op lines are omitted: this block is the last thing a small model reads each turn, and a constant
+    // "none yet" / "failed: no" spends that attention on nothing actionable.
+    ...(a.green ? [`- Green checkpoint: yes (turn ${a.greenTurn}).`] : []),
     `- Files touched by the last tool batch: ${touched || 'none'}.`,
-    `- Last edit failed: ${a.lastEditFailed ? 'yes' : 'no'}; repeated tool refusals: ${a.refusedTurns}.`,
+    ...(a.lastEditFailed || a.refusedTurns > 0
+      ? [`- Last edit failed: ${a.lastEditFailed ? 'yes' : 'no'}; repeated tool refusals: ${a.refusedTurns}.`]
+      : []),
     ...((a.imagesDropped || a.pendingImages) && a.session.messages.some((m) => m.images?.length)
       ? ['- Images dropped: the server refused the pictures in an earlier request, so they are left out now; work from the text and the files.']
       : []),

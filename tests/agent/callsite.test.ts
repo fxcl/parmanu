@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CALLSITE, CallSiteTracker, callSiteFromEnv, errorKey, localPath, testSites } from '../../src/agent/callsite';
+import { CALLSITE, CallSiteTracker, errorKey, localPath, testSites } from '../../src/agent/callsite';
+import { policiesFromEnv } from '../../src/agent/loop';
 
 const repo = () => {
   const root = mkdtempSync(join(tmpdir(), 'callsite-'));
@@ -58,7 +59,7 @@ describe('call-site hint', () => {
   });
 
   test('off unless ANU_CALLSITE=1', () => {
-    expect(callSiteFromEnv({})).toBe(false);
-    expect(callSiteFromEnv({ ANU_CALLSITE: '1' })).toBe(true);
+    expect(policiesFromEnv({}).callsite).toBe(false);
+    expect(policiesFromEnv({ ANU_CALLSITE: '1' }).callsite).toBe(true);
   });
 });

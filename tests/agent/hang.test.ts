@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { HANG, HangGuard, hangFromEnv, hangNote } from '../../src/agent/hang';
+import { HANG, HangGuard, hangNote } from '../../src/agent/hang';
+import { policiesFromEnv } from '../../src/agent/loop';
 
 describe('hang guard', () => {
   test('default timeout until a check has finished', () => {
@@ -47,7 +48,7 @@ describe('hang guard', () => {
   });
 
   test('env: on only for ANU_HANG=1', () => {
-    expect(hangFromEnv({ ANU_HANG: '1' })).toBe(true);
-    expect(hangFromEnv({})).toBe(false);
+    expect(policiesFromEnv({ ANU_HANG: '1' }).hang).toBe(true);
+    expect(policiesFromEnv({}).hang).toBe(false);
   });
 });

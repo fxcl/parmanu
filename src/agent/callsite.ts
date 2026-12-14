@@ -117,4 +117,3 @@ export class CallSiteTracker {
   }
 }
 
-export const callSiteFromEnv = (env: Record<string, string | undefined>): boolean => env.ANU_CALLSITE === '1';

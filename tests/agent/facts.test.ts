@@ -78,6 +78,19 @@ describe('turnFacts signals', () => {
     expect(turnFacts(a)).not.toContain('Model changed');
   });
 
+  test('no-op state lines are omitted, and appear only when there is something to act on', () => {
+    const { a } = setup();
+    expect(turnFacts(a)).not.toContain('Green checkpoint');
+    expect(turnFacts(a)).not.toContain('Last edit failed');
+    a.green = { files: {}, diff: '' };
+    a.greenTurn = 3;
+    a.lastEditFailed = true;
+    a.refusedTurns = 2;
+    const facts = turnFacts(a);
+    expect(facts).toContain('Green checkpoint: yes (turn 3)');
+    expect(facts).toContain('Last edit failed: yes; repeated tool refusals: 2.');
+  });
+
   test('the progress line is off by default and appears after five silent turns when opted in', () => {
     const { a } = setup();
     a.turn = 7;

@@ -9,7 +9,7 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   or stopped result, verified or not. In a chat every message the user sends starts one. Saved under
   `.anu/runs/<run-id>/`.
 - **Loop turn**: one round of the loop — a model reply plus the tool calls it made. `a.turn` counts them.
-- **Message turn**: in the chat and session code, the run one user message starts. "Turn mark", `markTurn`/`closeTurn`,
+- **Message turn**: in the chat and session code, the run one user message starts. "Turn mark", `startMarkTurn()`/`closeTurnMark()`,
   `OpenTurn` and the `turn` argument of the restore functions all mean this one, counted from 0 (the interface says
   message `turn + 1`).
 - **Session**: the conversation file of a run (`session.jsonl`). Append-only records; the live view is rebuilt on load.
@@ -156,3 +156,10 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   meter line sums those stored values; repricing the whole ledger at today's rates would rewrite history whenever
   the model changes mid-session. Records written before pricing existed have no `cost` and are the only ones
   repriced.
+- Prompt size follows the measured window: `full` (system prompt plus full tool descriptions, about 8.3k tokens
+  measured) is served as `long` when the slot's window is under 32768 tokens, decided in `modeOf` so the system
+  prompt and the tool schemas downgrade together. An unknown window (0) keeps the requested mode. The chat
+  default stays `full` for windows that can carry it.
+- Simplicity budget (from the `824d59b..HEAD` review, +14.7k/-2.6k lines): that range mostly absorbed new
+  periphery rather than simplifying the core. New periphery features are frozen unless they delete equivalent
+  complexity, and refactor commits are judged by net lines deleted, not added.

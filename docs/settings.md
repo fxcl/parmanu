@@ -56,7 +56,7 @@ The chat and `anu -p` start with these settings: the ones from the run that solv
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ANU_PROMPT` | `full` | the system prompt: `short`, `long`, `full` (the long guide with full tool descriptions), or `freehand` (a minimal-guidance prompt keeping the authority boundary and project rules; for eval comparison on capable models, never the default). Do not enable `freehand` for small local models: it drops the method scaffolding they need, and parmanu warns at startup when it is set |
+| `ANU_PROMPT` | `full` | the system prompt: `short`, `long`, `full` (the long guide with full tool descriptions), or `freehand` (a minimal-guidance prompt keeping the authority boundary and project rules; for eval comparison on capable models, never the default). Do not enable `freehand` for small local models: it drops the method scaffolding they need, and parmanu warns at startup when it is set. On a measured window under 32768 tokens, `full` is served as `long` instead (system prompt and tool descriptions together), because full measures about 8.3k tokens and would crowd out the task on a small local model |
 | `ANU_TEMPERATURE` | `1.0` | sampling temperature |
 | `ANU_DESIGN` | `1` | after repeated failed checks with no progress, try a fresh design from the original code |
 | `ANU_CALLSITE` | `1` | on a repeated compile error, show the code that calls the broken name |

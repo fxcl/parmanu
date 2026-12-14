@@ -49,4 +49,3 @@ export function hangNote(limitMs: number, longestMs: number, hangs: number): str
   return `\n\nThe tests started but did not finish within ${Math.round(limitMs / 1000)} s.${before} so the check is not the problem: your code hangs.${again} The usual causes: a loop whose exit condition is never reached; a wait, lock, latch or blocking call that is never released; a stream, observable, channel or future that is never completed or closed, so a test waiting for it to end waits forever; recursion that never reaches its base case. Look at what your last change can block on or repeat forever, and fix that. Do not run the tests yourself with a longer timeout: they will hang there too.`;
 }
 
-export const hangFromEnv = (env: Record<string, string | undefined>): boolean => env.ANU_HANG === '1';

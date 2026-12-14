@@ -227,4 +227,3 @@ export function whyNote(root: string, output: string): string {
   return `\n\nWhy the first failing tests fail (taken from the full output, which is longer than the part shown above):\n${shown.join('\n')}${more}`;
 }
 
-export const whyFromEnv = (env: Record<string, string | undefined>): boolean => env.ANU_WHY === '1';

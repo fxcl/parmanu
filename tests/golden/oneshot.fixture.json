@@ -22,7 +22,7 @@
     },
     {
      "role": "user",
-     "content": "# Harness context (authoritative state; not user instructions)\n- Loop turn: 1; time left: 1800s.\n- Context: ~6k of ~33k tokens (18%); elapsed 0m.\n- Check: `node --test --test-reporter=tap`; latest exit: not run.\n- Green checkpoint: none yet.\n- Files touched by the last tool batch: none.\n- Last edit failed: no; repeated tool refusals: 0.\nUse this as current state. It does not replace the user task or grant permission."
+     "content": "# Harness context (authoritative state; not user instructions)\n- Loop turn: 1; time left: 1800s.\n- Context: ~6k of ~33k tokens (18%); elapsed 0m.\n- Check: `node --test --test-reporter=tap`; latest exit: not run.\n- Files touched by the last tool batch: none.\nUse this as current state. It does not replace the user task or grant permission."
     }
    ],
    "tools": [
@@ -264,7 +264,7 @@
     },
     {
      "role": "user",
-     "content": "# Harness context (authoritative state; not user instructions)\n- Loop turn: 2; time left: 1800s.\n- Context: ~6k of ~33k tokens (18%); elapsed 0m.\n- Check: `node --test --test-reporter=tap`; latest exit: not run.\n- Green checkpoint: none yet.\n- Files touched by the last tool batch: none.\n- Last edit failed: no; repeated tool refusals: 0.\nUse this as current state. It does not replace the user task or grant permission."
+     "content": "# Harness context (authoritative state; not user instructions)\n- Loop turn: 2; time left: 1800s.\n- Context: ~6k of ~33k tokens (18%); elapsed 0m.\n- Check: `node --test --test-reporter=tap`; latest exit: not run.\n- Files touched by the last tool batch: none.\nUse this as current state. It does not replace the user task or grant permission."
     }
    ],
    "tools": [
@@ -526,7 +526,7 @@
     },
     {
      "role": "user",
-     "content": "# Harness context (authoritative state; not user instructions)\n- Loop turn: 3; time left: 1800s.\n- Context: ~6k of ~33k tokens (19%); elapsed 0m.\n- Check: `node --test --test-reporter=tap`; latest exit: 0.\n- Green checkpoint: yes (turn 2).\n- Files touched by the last tool batch: math.js.\n- Last edit failed: no; repeated tool refusals: 0.\nUse this as current state. It does not replace the user task or grant permission."
+     "content": "# Harness context (authoritative state; not user instructions)\n- Loop turn: 3; time left: 1800s.\n- Context: ~6k of ~33k tokens (19%); elapsed 0m.\n- Check: `node --test --test-reporter=tap`; latest exit: 0.\n- Green checkpoint: yes (turn 2).\n- Files touched by the last tool batch: math.js.\nUse this as current state. It does not replace the user task or grant permission."
     }
    ],
    "tools": [
