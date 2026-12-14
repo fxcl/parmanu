@@ -30,6 +30,11 @@ export class RequestRejectedError extends InfraError {
   }
 }
 
+/** Appended when a refused loopback connection is given up on: three tries say nothing is listening, and the usual
+ * reason at that point is a startup race — the local server simply has not come up yet — which the bare refusal
+ * code does not tell the person apart from a wrong address. */
+export const NOT_STARTED_HINT = 'the local model server may not have started yet: start it first, or retry in a moment';
+
 export interface ClientOptions {
   baseUrl: string;
   apiKey?: string;
@@ -285,6 +290,6 @@ export class OpenAIClient implements LLM {
       if (localRefused && attempts >= 3) break;
     }
     if (fakeKind !== 'other') throw new RequestRejectedError('LLM request rejected: HTTP 400', 400, fakeKind, fakeDetail);
-    throw new InfraError(`LLM request failed after ${attempts} attempts: ${lastErr}`);
+    throw new InfraError(`LLM request failed after ${attempts} attempts: ${lastErr}${localRefused ? `; ${NOT_STARTED_HINT}` : ''}`);
   }
 }

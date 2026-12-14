@@ -1,4 +1,4 @@
-import { ContextOverflowError, InfraError, RequestRejectedError } from './client';
+import { ContextOverflowError, InfraError, NOT_STARTED_HINT, RequestRejectedError } from './client';
 import { classifyRejection, innermostErrorText, isContextOverflow, nonRetryableCode, PAYMENT_REQUIRED } from './errors';
 import { uniqueCallIds } from './toolparse';
 import { StreamError, type Delta } from './stream';
@@ -227,7 +227,7 @@ export class AnthropicClient implements LLM {
       }
       if (localRefused && attempts >= 3) break;
     }
-    throw new InfraError(`LLM request failed after ${attempts} attempts: ${lastErr}`);
+    throw new InfraError(`LLM request failed after ${attempts} attempts: ${lastErr}${localRefused ? `; ${NOT_STARTED_HINT}` : ''}`);
   }
 
   /** Rebuilds the non-streamed body from the event stream, passing text and thinking to onDelta as they arrive. */

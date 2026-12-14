@@ -120,6 +120,9 @@ describe('provider contract', () => {
       expect(e, name).toBeInstanceOf(InfraError);
       expect(calls, name).toBe(3);
       expect(e!.message, name).toContain('after 3 attempts');
+      // Giving up on a refused loopback socket must name the startup race: the server may simply not be up yet.
+      expect(e!.message, name).toContain('may not have started yet');
+      expect(e!.message, name).toContain('retry in a moment');
     }
   });
 
