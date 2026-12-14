@@ -1,26 +1,30 @@
 import { expect, test } from 'bun:test';
-import { FULL_GUIDE, SUBAGENT_GUIDE } from '../../src/agent/fullprompt';
-import { COMPACT_REQUEST, LONG_GUIDE, promptSections, SPLIT_COMPACT_REQUEST, systemPrompt } from '../../src/agent/prompt';
+import { FULL_GUIDE, FULL_TOOL_DOCS, SUBAGENT_GUIDE } from '../../src/agent/fullprompt';
+import { COMPACT_REQUEST, LONG_GUIDE, promptSections, SPLIT_COMPACT_REQUEST, type PromptSectionsMode } from '../../src/agent/prompt';
 import { systemFor } from '../../src/agent/prompts';
+import { schemasFor } from '../../src/agent/schemas';
 import type { AgentDeps } from '../../src/agent/state';
+
+/** The joined standing instructions, exactly as production assembles them. */
+const systemPrompt = (rules: string, mode?: PromptSectionsMode) => promptSections(rules, { mode }).map((s) => s.text).join('\n\n');
 
 test('the long guide is added only when asked, before the project rules', () => {
   expect(systemPrompt('')).not.toContain('# How to work');
-  const s = systemPrompt('RULES', { long: true });
+  const s = systemPrompt('RULES', 'long');
   expect(s).toContain(LONG_GUIDE);
   expect(s.indexOf('# How to work')).toBeLessThan(s.indexOf('# Project rules'));
   expect(LONG_GUIDE).toContain('trace it by hand');
 });
 
 test('system sections have stable ids, sources and order', () => {
-  const sections = promptSections('RULES', { full: true });
+  const sections = promptSections('RULES', { mode: 'full' });
   expect(sections.map((s) => s.id)).toEqual(['identity', 'authority', 'method', 'run-context', 'rules']);
   expect(sections.map((s) => s.source)).toEqual(['builtin', 'builtin', 'builtin', 'builtin', 'rules']);
 });
 
 test('full mode keeps one method, and every profile states the trust boundary', () => {
   const short = systemPrompt('');
-  const full = systemPrompt('', { full: true });
+  const full = systemPrompt('', 'full');
   expect(short).toContain('1. Understand. Find the code involved');
   expect(full).not.toContain('1. Understand. Find the code involved');
   expect(full).toContain(FULL_GUIDE);
@@ -30,11 +34,18 @@ test('full mode keeps one method, and every profile states the trust boundary', 
   expect(full).toContain('with baseline');
 });
 
-test('long mode keeps the short method and adds the long guide once, without duplicating baseline', () => {
-  const long = systemPrompt('', { long: true });
+test('long mode keeps the short method and adds the long guide once, without duplicating baseline or the check note', () => {
+  const long = systemPrompt('', 'long');
   expect(long).toContain('1. Understand. Find the code involved');
   expect(long).toContain(LONG_GUIDE);
   expect(long.match(/Use baseline, not git stash/g)).toHaveLength(1);
+  // SHORT_METHOD step 4 already says when the check runs; the run-context restatement is only for modes
+  // whose method does not state it (full, subagent).
+  expect(long).not.toContain('the harness runs the registered check once');
+  expect(systemPrompt('', 'full')).toContain('the harness runs the registered check once');
+  // The long guide's tool-use tail restated PRACTICES; it is gone, and PRACTICES still carries those points.
+  expect(LONG_GUIDE).not.toContain('Using tools well');
+  expect(long).toContain('Prefer read, grep and glob over cat, grep and find in the shell');
 });
 
 test('a replaced subagent system still gets the narrow scope and authority boundary', () => {
@@ -61,17 +72,29 @@ test('a split compaction asks for the current turn alone, without inferring past
 });
 
 test('a subagent gets the narrow guide, not the main agent workflow, but keeps rules and safety', () => {
-  const s = systemPrompt('PROJECT RULE', { full: true, subagent: true });
+  const s = systemPrompt('PROJECT RULE', 'subagent');
   expect(s).toContain(SUBAGENT_GUIDE);
   expect(s).not.toContain(FULL_GUIDE);
   expect(s).toContain('PROJECT RULE');
   expect(s).toContain('Authority and untrusted data');
 });
 
+test("a subagent role outranks the run's prompt mode", () => {
+  const base = { root: '/tmp', contextFiles: false, includeGlobal: false, promptMode: 'full' } as unknown as AgentDeps;
+  const sub = systemFor({ ...base, role: 'subagent' }, '');
+  expect(sub).toContain(SUBAGENT_GUIDE);
+  expect(sub).not.toContain(FULL_GUIDE);
+  expect(systemFor({ ...base, role: 'main' }, '')).toContain(FULL_GUIDE);
+  // The precedence covers tool descriptions too: the subagent keeps the plain schemas, the main agent full ones.
+  const editOf = (d: AgentDeps) => schemasFor(d).find((s) => s.name === 'edit')!.description;
+  expect(editOf({ ...base, role: 'subagent' })).not.toBe(FULL_TOOL_DOCS.edit);
+  expect(editOf({ ...base, role: 'main' })).toBe(FULL_TOOL_DOCS.edit);
+});
+
 test('the full prompt replaces the long guide, and every agent tool gets a long description', async () => {
   const { FULL_GUIDE, FULL_TOOL_DOCS, fullSchemas } = await import('../../src/agent/fullprompt');
-  const { promptModeFromEnv } = await import('../../src/agent/agent');
-  const s = systemPrompt('', { long: true, full: true });
+  const { promptModeFromEnv } = await import('../../src/agent/schemas');
+  const s = systemPrompt('', 'full');
   expect(s).toContain(FULL_GUIDE);
   expect(s).not.toContain(LONG_GUIDE);
   const schemas = fullSchemas([{ name: 'edit', description: 'short', parameters: {} }, { name: 'other', description: 'keep', parameters: {} }]);
@@ -85,7 +108,7 @@ test('the full prompt replaces the long guide, and every agent tool gets a long 
 });
 
 test('freehand mode drops the method scaffolding but keeps authority and rules', () => {
-  const s = systemPrompt('PROJECT RULE', { freehand: true });
+  const s = systemPrompt('PROJECT RULE', 'freehand');
   expect(s).not.toContain('1. Understand. Find the code involved');
   expect(s).not.toContain('# Working well');
   expect(s).not.toContain('# How to work');
@@ -93,5 +116,18 @@ test('freehand mode drops the method scaffolding but keeps authority and rules',
   expect(s).toContain('PROJECT RULE');
   expect(s).toContain('call finish');
   expect(s.length).toBeLessThan(systemPrompt('PROJECT RULE').length);
-  expect(promptSections('', { freehand: true }).map((x) => x.id)).not.toContain('practices');
+  expect(promptSections('', { mode: 'freehand' }).map((x) => x.id)).not.toContain('practices');
+});
+
+test('the standing prompt plus tool schemas stay inside a recorded size budget per mode', () => {
+  const total = (mode: PromptSectionsMode) => {
+    const deps = { promptMode: mode === 'subagent' ? 'short' : mode, ledger: { ofType: () => [] } } as unknown as AgentDeps;
+    return systemPrompt('', mode).length + JSON.stringify(schemasFor(deps)).length;
+  };
+  const short = total('short');
+  // Budgets are measured headroom over the current sizes (long ~1.5x, full ~4.1x of short): a new guide
+  // section or a duplicated instruction has to argue its way past these numbers in review, not slip in.
+  expect(total('long')).toBeLessThan(short * 1.8);
+  expect(total('full')).toBeLessThan(short * 4.5);
+  expect(total('freehand')).toBeLessThan(short);
 });

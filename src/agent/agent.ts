@@ -10,9 +10,8 @@ export { newState, restoreState } from './state';
 export { Session, estimate, type SessionRecord } from './session';
 export { turnFacts } from './facts';
 export { estimateInputTokens, estimateTotalTokens } from './request';
-export { promptModeFromEnv } from './schemas';
 export { contextParts } from './prompts';
-export { runAgent, resumeAgent, continueAgent, compactNow, DEFAULT_THINK, adaptiveThinkFromEnv, thinkFromEnv } from './loop';
+export { runAgent, resumeAgent, continueAgent, compactNow, DEFAULT_THINK, thinkFromEnv, policiesFromEnv } from './loop';
 export {
   type Checkpoint,
   type Writes,
@@ -27,9 +26,3 @@ export {
   writeFiles,
 } from './checkpoint';
 export { detectWindow } from './window';
-export { loopFromEnv } from './looper';
-export { restartFromEnv } from './restart';
-export { designFromEnv } from './design';
-export { callSiteFromEnv } from './callsite';
-export { hangFromEnv } from './hang';
-export { whyFromEnv } from './why';

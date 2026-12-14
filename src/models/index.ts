@@ -7,7 +7,7 @@
 export { authPath, removeKey, setKey } from './auth';
 export { syncCatalog } from './catalog';
 export { choicesFrom, filterChoices, type ModelChoice } from './choices';
-export { costOf, formatCost } from './cost';
+export { costOf, formatCost } from '../llm/profiles';
 export { listLocal, unloadLocal, type LocalModel } from './local';
 export { makeClient, profileForModel } from './make';
 export { DEFAULT_BASE_URL, keyFor, loadRegistry, resolveModel, type ModelDef, type Registry } from './registry';

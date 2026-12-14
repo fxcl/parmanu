@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type AgentDeps, DEFAULT_THINK, resumeAgent, runAgent, thinkFromEnv, adaptiveThinkFromEnv } from '../../src/agent/agent';
+import { type AgentDeps, DEFAULT_THINK, policiesFromEnv, resumeAgent, runAgent, thinkFromEnv } from '../../src/agent/agent';
+import { newState } from '../../src/agent/state';
+import { adaptiveThinkFromEnv } from '../../src/agent/loop';
 import { Session } from '../../src/agent/session';
 import { HeadlessAsker } from '../../src/ask/asker';
 import { Ledger } from '../../src/ledger/ledger';
@@ -128,6 +130,52 @@ describe('agent loop', () => {
   test('adaptiveThinkFromEnv reads ANU_ADAPTIVE_THINK=1', () => {
     expect(adaptiveThinkFromEnv({ ANU_ADAPTIVE_THINK: '1' })).toBe(true);
     expect(adaptiveThinkFromEnv({})).toBe(false);
+  });
+
+  test('policiesFromEnv is the one place the harness switches are read', () => {
+    const on = policiesFromEnv({ ANU_LOOP: '0', ANU_THRASH: '0', ANU_PROMPT: 'long', ANU_DESIGN: '1', ANU_PROGRESS_NUDGE: '1', ANU_ADAPTIVE_THINK: '1' });
+    expect(on.loop).toBeNull();
+    expect(on.thrash).toBe(false);
+    expect(on.promptMode).toBe('long');
+    expect(on.design).not.toBeNull();
+    expect(on.progressNudge).toBe(true);
+    expect(on.adaptiveThink).toBe(true);
+    const defaults = policiesFromEnv({});
+    expect(defaults.loop).not.toBeNull();
+    expect(defaults.thrash).toBe(true);
+    expect(defaults.restart).toBeNull();
+    expect(defaults.hang).toBe(false);
+    expect(defaults.progressNudge).toBe(false);
+  });
+
+  test('newState defaults come from deps alone, never from process.env', () => {
+    const s = setup();
+    const deps = s.deps(new Model([]));
+    const saved = { ...process.env };
+    process.env.ANU_LOOP = '0';
+    process.env.ANU_THRASH = '0';
+    process.env.ANU_HANG = '1';
+    try {
+      const a = newState(deps, new Session(deps.sessionPath), 'task', 'abc');
+      expect(a.looper).not.toBeNull();
+      expect(a.thrash.enabled).toBe(true);
+      expect(a.hang).toBeNull();
+    } finally {
+      for (const k of ['ANU_LOOP', 'ANU_THRASH', 'ANU_HANG']) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
+  });
+
+  test('usage is priced into the ledger at write time, at the profile rates then in force', async () => {
+    const s = setup();
+    const m = new Model([calls(['set_check', { cmd: CHECK }]), calls(FIX), calls(FINISH)]);
+    const base = s.deps(m);
+    const res = await runAgent({ ...base, profile: { ...base.profile, cost: { input: 3, output: 15, cacheRead: 0.3 } } }, 'Fix add in math.js');
+    expect(res.status).toBe('done');
+    const llm = s.ledger.ofType('llm');
+    expect(llm.length).toBeGreaterThan(0);
+    // The fake model reports 0 prompt / 5 completion per reply: 5 tokens at $15 per million.
+    for (const r of llm) expect(r.cost).toBeCloseTo((5 * 15) / 1_000_000, 12);
   });
 
   test('deep thinking follows a failing check or a failed edit, not a failed read', async () => {
@@ -876,6 +924,49 @@ export function mul(a, b) {
     expect(s.ledger.ofType('request_sanitized')).toEqual([expect.objectContaining({ status: 400, dropped: 'images' })]);
     // The stored session keeps the pictures; only what is sent changed.
     expect(Session.load(s.deps(llm).sessionPath).messages.some((m) => m.images?.length)).toBe(true);
+  });
+
+  test('an image rejection whose resend fails for another reason leaves no sanitization behind', async () => {
+    const s = setup();
+    let asks = 0;
+    const llm: LLM = {
+      async chat(req) {
+        asks++;
+        if (req.messages.some((m) => m.images?.length)) throw new RequestRejectedError('LLM request rejected: HTTP 400', 400, 'image');
+        throw new InfraError('LLM request failed: HTTP 500');
+      },
+    };
+    const res = await runAgent(s.deps(llm), 'Fix add in math.js', [{ mime: 'image/png', data: 'aGVsbG8=' }]);
+    expect(res.status).toBe('infra_error');
+    // The classified resend happened (and carried no pictures), but it never succeeded, so nothing was
+    // promoted: no ledger entry, and the stored state still sends pictures on a later resume.
+    expect(asks).toBe(2);
+    expect(s.ledger.ofType('request_sanitized')).toHaveLength(0);
+    expect(Session.load(s.deps(llm).sessionPath).state.imagesDropped).not.toBe(true);
+  });
+
+  test('a reasoning rejection whose resend fails for another reason is not promoted either', async () => {
+    const s = setup();
+    let asks = 0;
+    const llm: LLM = {
+      async chat() {
+        asks++;
+        const base = { content: '', parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+        if (asks === 1) {
+          return {
+            ...base,
+            toolCalls: [{ id: 'c1', name: 'read', args: { path: 'math.js' }, extra: { extra_content: { google: { thought_signature: 'sig' } } } }],
+          };
+        }
+        if (asks === 2) throw new RequestRejectedError('LLM request rejected: HTTP 400', 400, 'reasoning');
+        throw new InfraError('LLM request failed: HTTP 500');
+      },
+    };
+    const res = await runAgent(s.deps(llm), 'Fix add in math.js');
+    expect(res.status).toBe('infra_error');
+    expect(asks).toBe(3);
+    expect(s.ledger.ofType('request_sanitized')).toHaveLength(0);
+    expect(Session.load(s.deps(llm).sessionPath).state.reasoningStripped).not.toBe(true);
   });
 
   test('a 400 rejection with nothing to sanitize ends the run instead of retrying in a loop', async () => {

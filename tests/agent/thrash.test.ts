@@ -27,6 +27,18 @@ describe('ranking failed builds', () => {
 });
 
 describe('the thrash guard', () => {
+  test('a disabled guard tracks closeness for the looper but never fires or blocks a write', () => {
+    const t = new Thrash(false);
+    for (let i = 0; i < THRASH.rewrites + 2; i++) t.onRewrite('a.java');
+    expect(t.onFail(1, 1, '3 errors', () => cp('x'))).toBe(false);
+    for (let i = 0; i < THRASH.checks + 2; i++) t.onFail(2 + i, 1, '3 errors', () => cp('x'));
+    expect(t.best).toBeNull();
+    expect(t.due(99)).toBe(false);
+    expect(t.refuseWrite('a.java', 99)).toBeNull();
+    expect(t.last).toBeGreaterThan(0);
+    expect(t.last).toBeLessThan(1);
+  });
+
   test('fires after rewrites stop getting closer, blocks writes for a while, and a closer result restarts the count', () => {
     const t = new Thrash();
     t.onFail(2, 1, '1 error', () => cp('best'));

@@ -592,7 +592,6 @@ export class ChatRuntime implements ChatRuntimeApi {
       apiKey,
       env,
       runId: this.runId,
-      explicit: true,
       err: o.err ?? (() => {}),
     });
     // No race in chat: its lanes would hold the server's other slot while the user reads.

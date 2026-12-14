@@ -45,30 +45,32 @@ restrict how you complete the task; your goal is to complete it as efficiently a
 it your best effort. Verify your work with the project's own tests. When the task is done, call finish and say
 what was produced and where.`;
 
+/** Which standing guide a run gets: one discriminated mode instead of a fence of booleans whose precedence
+ * would otherwise be implicit. The caller picks it: a subagent's role outranks its prompt mode. */
+export type PromptSectionsMode = 'short' | 'long' | 'full' | 'freehand' | 'subagent';
+
 /** The logical sections of a system message; callers can test and account for them before they are joined. */
-export function promptSections(rules: string, opts: { lookup?: boolean; long?: boolean; full?: boolean; freehand?: boolean; subagent?: boolean } = {}): PromptSection[] {
+export function promptSections(rules: string, opts: { mode?: PromptSectionsMode; lookup?: boolean } = {}): PromptSection[] {
+  const mode: PromptSectionsMode = opts.mode ?? 'short';
   const wd = execWorkdir();
-  const method = opts.subagent ? SUBAGENT_GUIDE : opts.freehand ? FREEHAND_GUIDE : opts.full ? FULL_GUIDE : opts.long ? `${SHORT_METHOD}\n\n${LONG_GUIDE}` : SHORT_METHOD;
+  const method = mode === 'subagent' ? SUBAGENT_GUIDE : mode === 'freehand' ? FREEHAND_GUIDE : mode === 'full' ? FULL_GUIDE : mode === 'long' ? `${SHORT_METHOD}\n\n${LONG_GUIDE}` : SHORT_METHOD;
   const sections: PromptSection[] = [
     { id: 'identity', source: 'builtin', text: 'You are parmanu, an expert software engineer. You complete the user\'s task in this repository using tools, verify it, and then call finish.' },
     { id: 'authority', source: 'builtin', text: AUTHORITY },
     { id: 'method', source: 'builtin', text: method },
   ];
-  if (!opts.full && !opts.freehand && !opts.subagent) sections.push({ id: 'practices', source: 'builtin', text: PRACTICES });
+  if (mode === 'short' || mode === 'long') sections.push({ id: 'practices', source: 'builtin', text: PRACTICES });
   const context = [
     wd ? `- Paths are relative to the repository root. Shell commands run there (${wd} in the shell; file tools accept either form).` : '- Paths are relative to the repository root; shell commands run there.',
-    opts.full || opts.subagent ? BASELINE_NOTE : '',
-    opts.full || opts.long || opts.subagent ? CHECK_NOTE : '',
+    mode === 'full' || mode === 'subagent' ? BASELINE_NOTE : '',
+    // Long mode already states this in SHORT_METHOD step 4; restating it here would spend prompt budget on a
+    // second wording of the same instruction.
+    mode === 'full' || mode === 'subagent' ? CHECK_NOTE : '',
     opts.lookup ? '- To check whether a library class, function or method exists, or what its signature is, use lookup (it indexes the installed dependencies) instead of searching the filesystem or guessing.' : '',
   ].filter(Boolean);
   if (context.length) sections.push({ id: 'run-context', source: 'builtin', text: `# Run context\n${context.join('\n')}` });
   if (rules) sections.push({ id: 'rules', source: 'rules', text: `# Project rules\n${rules}` });
   return sections;
-}
-
-/** The standing instructions, joined in their stable order. */
-export function systemPrompt(rules: string, opts: { lookup?: boolean; long?: boolean; full?: boolean; freehand?: boolean; subagent?: boolean } = {}): string {
-  return promptSections(rules, opts).map((s) => s.text).join('\n\n');
 }
 
 export function taskMessage(task: string, overview: string, window: number): string {
@@ -145,10 +147,4 @@ export const LONG_GUIDE = `# How to work
 ## Verifying and finishing
 - Run the tests after every meaningful change and read the result before doing anything else.
 - When everything passes, check once that you did not leave debugging output or scratch files in the source tree, then finish with a short summary. Do not keep polishing passing code.
-- If time is short, prefer a complete, building file that passes most tests over a half-finished rewrite.
-
-## Using tools well
-- Use the file tools to read and search rather than shell commands where a file tool exists.
-- Run independent reads together in one reply.
-- Keep command output short: run the relevant tests, and pipe long output through tail or grep.
-- When a command fails, read the error and fix its cause; never run the same failing command again unchanged.`;
+- If time is short, prefer a complete, building file that passes most tests over a half-finished rewrite.`;

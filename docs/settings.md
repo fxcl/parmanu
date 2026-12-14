@@ -79,6 +79,7 @@ Finer controls for those switches, for tuning and evals:
 | `ANU_LOOP_CHECKS` | `3` | failed checks in one looped pass before the next pass starts |
 | `ANU_LOOP_TOKENS` | `14000` | the token budget of one looped pass |
 | `ANU_RACE_LANES` | slots - 1 | how many extra slots race rewrites |
+| `ANU_THRASH` | on | the rewrite-thrash guard: whole-file rewrites that stop getting closer are paused in favor of small edits; `0` turns it off, for A/B runs and for triaging a run where the guard itself is suspect |
 | `ANU_RESTART` | `0` | `1`: after a long stall, restart the conversation from the best code so far |
 | `ANU_RESTART_CHECKS` | `8` | failed checks with no new best score before a restart |
 | `ANU_RESTART_TOKENS` | `16000` | the conversation must be at least this long before a restart |
@@ -175,8 +176,9 @@ A model takes pictures only when its `models.json` entry says so: `"input": ["te
 
 Reading the clipboard uses PowerShell on Windows, `osascript` on macOS, and `wl-paste` or `xclip` on Linux.
 
-If the server refuses a request carrying pictures (HTTP 400/422), parmanu sends that turn once more without them,
-says so in the model's harness state, and leaves pictures out of later requests in the run. The pictures stay in
+If the server refuses a request carrying pictures (HTTP 400/422), parmanu sends that turn once more without them
+and says so in the model's harness state. Only once that resend has succeeded do pictures stay out of later
+requests in the run; a resend that fails for another reason changes nothing stored. The pictures stay in
 the saved session; only what is sent changes.
 
 ## Model catalog

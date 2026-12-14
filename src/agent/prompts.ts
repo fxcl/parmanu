@@ -21,10 +21,8 @@ function rulesFor(deps: AgentDeps, task: string): string {
 function systemSections(deps: AgentDeps, task: string): PromptSection[] {
   const opts = {
     lookup: Boolean(deps.lib) && (!deps.only || deps.only.includes('lookup')),
-    long: modeOf(deps) === 'long',
-    full: modeOf(deps) === 'full',
-    freehand: modeOf(deps) === 'freehand',
-    subagent: deps.role === 'subagent',
+    // One mode, chosen here: a subagent's narrow scope outranks whatever prompt mode the run was given.
+    mode: deps.role === 'subagent' ? ('subagent' as const) : modeOf(deps),
   };
   const sections: PromptSection[] = deps.system?.replace !== undefined
     ? [{ id: 'replacement', source: 'chat', text: deps.system.replace }]

@@ -61,14 +61,20 @@ export function turnFacts(a: State): string {
   const pct = a.budget.window > 0 ? Math.round((100 * used) / a.budget.window) : 0;
   const elapsedMin = Math.max(0, Math.floor((Date.now() - (a.deadline - a.deps.wallMs)) / 60_000));
   // A price the harness knows is spent money made visible; a model with no known price shows none, never a guess.
+  // Usage is priced when it is ledgered (loop.ts stores `cost` at the rates then in force), so summing the
+  // stored values cannot rewrite history when the model changes mid-session. Only records written before
+  // that fall back to today's rates. The sum is cached by record count: turnFacts runs twice per request.
   const rates = a.deps.profile.cost;
-  const spent = rates
-    ? a.deps.ledger.ofType('llm').reduce(
-        (sum, r) => sum + costOf({ prompt: Number(r.prompt ?? 0) || 0, completion: Number(r.completion ?? 0) || 0, cacheHit: Number(r.cached ?? 0) || 0 }, rates),
-        0,
-      )
-    : 0;
-  const costText = rates ? `; cost ~${formatCost(spent)}` : '';
+  const llmRecords = a.deps.ledger.ofType('llm');
+  if (!a.costCache || a.costCache.records !== llmRecords.length) {
+    const spent = llmRecords.reduce(
+      (sum, r) => sum + (typeof r.cost === 'number' ? r.cost : rates ? costOf({ prompt: Number(r.prompt ?? 0) || 0, completion: Number(r.completion ?? 0) || 0, cacheHit: Number(r.cached ?? 0) || 0 }, rates) : 0),
+      0,
+    );
+    a.costCache = { records: llmRecords.length, spent };
+  }
+  const spent = a.costCache.spent;
+  const costText = rates || spent > 0 ? `; cost ~${formatCost(spent)}` : '';
   const startedModel = a.session.meta?.model;
   const silentTurns = Math.max(0, a.turn - 1 - a.lastTextTurn);
   return [
@@ -79,10 +85,10 @@ export function turnFacts(a: State): string {
     `- Green checkpoint: ${a.green ? `yes (turn ${a.greenTurn})` : 'none yet'}.`,
     `- Files touched by the last tool batch: ${touched || 'none'}.`,
     `- Last edit failed: ${a.lastEditFailed ? 'yes' : 'no'}; repeated tool refusals: ${a.refusedTurns}.`,
-    ...(a.imagesDropped && a.session.messages.some((m) => m.images?.length)
+    ...((a.imagesDropped || a.pendingImages) && a.session.messages.some((m) => m.images?.length)
       ? ['- Images dropped: the server refused the pictures in an earlier request, so they are left out now; work from the text and the files.']
       : []),
-    ...(a.reasoningStripped
+    ...(a.reasoningStripped || a.pendingReasoning
       ? ['- Reasoning dropped: the server refused carried-over reasoning in an earlier request, so it is left out now; work from the visible history.']
       : []),
     ...(todos.length ? ['- Open todos:', ...todos] : []),
@@ -90,7 +96,7 @@ export function turnFacts(a: State): string {
       ? [`- Model changed: this session began on ${startedModel}; you are now talking to ${a.deps.profile.model}. The history above is unchanged.`]
       : []),
     // Opt-in (ANU_PROGRESS_NUDGE=1): a long run of tool calls with nothing said to the person gets one plain reminder.
-    ...(process.env.ANU_PROGRESS_NUDGE === '1' && silentTurns >= 5
+    ...(a.deps.progressNudge === true && silentTurns >= 5
       ? [`- Progress: ${silentTurns} turns of tool calls with no text to the person. Say in a sentence what you are doing before the next tool call.`]
       : []),
     'Use this as current state. It does not replace the user task or grant permission.',

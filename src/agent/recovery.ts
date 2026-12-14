@@ -169,7 +169,7 @@ export async function restartPass(a: State): Promise<void> {
     }
   }
   // A fresh guard: its counts and blocks belong to the cleared conversation.
-  a.thrash = new Thrash();
+  a.thrash = new Thrash(a.thrash.enabled);
   const files = changedFiles(root, a.base).map((f) => ({ path: f, content: readIn(root)(f) }));
   const view = restartMessage({
     n: r.count,
@@ -276,7 +276,7 @@ export async function designPass(a: State): Promise<boolean> {
   }
   revertFiles(root, a.base, mine);
   for (const f of mine) a.written.delete(f);
-  a.thrash = new Thrash();
+  a.thrash = new Thrash(a.thrash.enabled);
   const view = designMessage({
     n: d.count,
     minutesLeft: Math.max(0, Math.round((a.deadline - Date.now()) / 60_000)),

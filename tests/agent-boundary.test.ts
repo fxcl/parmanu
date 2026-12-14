@@ -116,16 +116,9 @@ describe('agent facade boundary', () => {
       'writeFiles',
       'baseProblem',
       'contextParts',
-      'promptModeFromEnv',
-      'adaptiveThinkFromEnv',
       'thinkFromEnv',
+      'policiesFromEnv',
       'detectWindow',
-      'loopFromEnv',
-      'restartFromEnv',
-      'designFromEnv',
-      'callSiteFromEnv',
-      'hangFromEnv',
-      'whyFromEnv',
     ] as const) {
       expect(name in agent).toBe(true);
     }

@@ -95,11 +95,15 @@ function turnParts(a: State, opts: TurnRequestOptions): { context: Message; tool
   const context: Message = { role: 'user', content: turnFacts(a) };
   const tools = schemasFor(a.deps);
   let stored = a.session.messages;
-  if (a.imagesDropped || a.reasoningStripped) {
+  // A pending sanitization (the classified resend in loop.ts) strips exactly like the confirmed one; only the
+  // promotion to the persisted flags waits for that resend to succeed.
+  const dropImages = a.imagesDropped || a.pendingImages !== null;
+  const stripReasoning = a.reasoningStripped || a.pendingReasoning !== null;
+  if (dropImages || stripReasoning) {
     stored = stored.map((m) => {
       let next = m;
-      if (a.imagesDropped && m.images?.length) next = { ...next, images: undefined };
-      if (a.reasoningStripped && (m.reasoningDetails !== undefined || m.toolCalls?.some((c) => c.extra))) {
+      if (dropImages && m.images?.length) next = { ...next, images: undefined };
+      if (stripReasoning && (m.reasoningDetails !== undefined || m.toolCalls?.some((c) => c.extra))) {
         next = {
           ...next,
           reasoningDetails: undefined,
@@ -109,7 +113,7 @@ function turnParts(a: State, opts: TurnRequestOptions): { context: Message; tool
       return next;
     });
   }
-  return { context, tools, request: { messages: [...stored, context], tools, ...opts, ...(a.reasoningStripped ? { stripReasoning: true } : {}) } };
+  return { context, tools, request: { messages: [...stored, context], tools, ...opts, ...(stripReasoning ? { stripReasoning: true } : {}) } };
 }
 
 const requestOnlyOf = (context: Message, tools: ToolSchema[]) => ({ tools: toolsTokens(tools), harness: estimate(context) });

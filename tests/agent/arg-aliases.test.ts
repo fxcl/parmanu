@@ -64,6 +64,28 @@ describe('argument aliases', () => {
     expect(seen[0]?.cmd).toBe('echo seen');
   });
 
+  test('a numeric argument written as a string reaches the tool as a number', async () => {
+    const fake = new FakeLLM([call('bash', { cmd: 'echo timed', description: 'echo test', timeout_s: '5' }), say('done')]);
+    const d = deps(fake);
+    await runAgent(d, 'run echo');
+    expect(toolReplies(fake)[0]).toContain('timed');
+    // bash only honors a numeric timeout_s; the ledger record proves the coerced value arrived as a number.
+    expect(d.ledger.ofType('bash_timeout')).toEqual([expect.objectContaining({ requested_s: 5 })]);
+  });
+
+  test('a boolean argument written as a string reaches the tool as a boolean', async () => {
+    const fake = new FakeLLM([call('grep', { pattern: 'RETURN', path: 'math.js', ignore_case: 'true' }), say('done')]);
+    await runAgent(deps(fake), 'find return');
+    expect(toolReplies(fake)[0]).toContain('return a - b;');
+    expect(toolReplies(fake)[0]).not.toContain('must be boolean');
+  });
+
+  test('a numeric argument that does not parse is still rejected by name', async () => {
+    const fake = new FakeLLM([call('bash', { cmd: 'echo never', description: 'echo test', timeout_s: 'soon' }), say('done')]);
+    await runAgent(deps(fake), 'run echo');
+    expect(toolReplies(fake)[0]).toContain('argument "timeout_s" must be integer');
+  });
+
   test('a tool that asks for "text" does not take the alias: only a schema requiring "cmd" does', async () => {
     const echo = {
       readOnly: true,

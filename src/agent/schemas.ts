@@ -18,9 +18,11 @@ const FULL = { plain: fullSchemas(SCHEMAS), lib: fullSchemas(LIB_SCHEMAS) };
 export type PromptMode = 'short' | 'long' | 'full' | 'freehand';
 export const promptModeFromEnv = (env: Record<string, string | undefined>): PromptMode =>
   env.ANU_PROMPT === 'full' ? 'full' : env.ANU_PROMPT === 'long' ? 'long' : env.ANU_PROMPT === 'freehand' ? 'freehand' : 'short';
-export const modeOf = (deps: AgentDeps): PromptMode => deps.promptMode ?? promptModeFromEnv(process.env);
+export const modeOf = (deps: AgentDeps): PromptMode => deps.promptMode ?? 'short';
+// A subagent's role outranks the run's prompt mode here too (prompts.ts picks its guide the same way), so a
+// chat subagent inheriting promptMode 'full' from its parent does not pay for full tool descriptions.
 const baseSchemas = (deps: AgentDeps) =>
-  modeOf(deps) === 'full' ? (deps.lib ? FULL.lib : FULL.plain) : deps.lib ? LIB_SCHEMAS : SCHEMAS;
+  deps.role !== 'subagent' && modeOf(deps) === 'full' ? (deps.lib ? FULL.lib : FULL.plain) : deps.lib ? LIB_SCHEMAS : SCHEMAS;
 const allSchemas = (deps: AgentDeps) => {
   const out = [...baseSchemas(deps)];
   const names = new Set(out.map((s) => s.name));
@@ -43,9 +45,11 @@ export const schemasFor = (deps: AgentDeps) => (deps.only ? allSchemas(deps).fil
 const ARG_ALIASES: Record<string, string[]> = { cmd: ['command'] };
 
 /**
- * The call's arguments with an alias copied to the required name it stands for. It runs before the hooks, the
- * permission check and validateArgs: all three read `cmd`, so a call made with `command` must not reach them as
- * a call with no command, nor fail as one.
+ * The call's arguments normalized for the hooks, the permission check and the tool itself: an alias copied to
+ * the required name it stands for (`command` must not reach them as a call with no `cmd`), and a scalar the
+ * model wrote as a string coerced to the type its schema declares. validateArgs already accepts numeric
+ * strings, but tools disagree on coercing them (fs does, bash's timeout_s does not), so the conversion
+ * happens once, here. A string that does not parse is left alone for validateArgs to reject by name.
  */
 export function withArgAliases(schema: ToolSchema, args: Record<string, unknown>): Record<string, unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
@@ -55,6 +59,19 @@ export function withArgAliases(schema: ToolSchema, args: Record<string, unknown>
     if (!Object.hasOwn(out, key)) {
       const alias = (ARG_ALIASES[key] ?? []).find((a) => Object.hasOwn(args, a));
       if (alias !== undefined) out[key] = args[alias];
+    }
+  }
+  const properties = (schema.parameters.properties ?? {}) as Record<string, { type?: string }>;
+  for (const [key, rule] of Object.entries(properties)) {
+    const value = out[key];
+    if (!rule || typeof value !== 'string') continue;
+    if (rule.type === 'boolean') {
+      const t = value.trim().toLowerCase();
+      if (t === 'true' || t === 'false') out[key] = t === 'true';
+    } else if (rule.type === 'integer' || rule.type === 'number') {
+      const t = value.trim();
+      const n = Number(t);
+      if (t !== '' && Number.isFinite(n)) out[key] = n;
     }
   }
   return out;

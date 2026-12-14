@@ -58,7 +58,31 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   `schemas.ts` the tool surface; `prompts.ts` the system message and the harness's fixed words for a run, built on the
   prompt texts of `prompt.ts`; `checks.ts` the check and the tool calls of a turn; `compaction.ts` the
   summarize-and-rebase; `recovery.ts` the policies above; `facts.ts` what the harness observes; `session.ts` the
-  record format and replay.
+  record format and replay. The flat directory groups as: request assembly (`request.ts`, `prompts.ts`, `prompt.ts`,
+  `fullprompt.ts`, `schemas.ts`, `tools.ts`), loop core (`loop.ts`, `state.ts`, `session.ts`, `checks.ts`,
+  `compaction.ts`, `checkpoint.ts`), recovery policies (`looper.ts`, `thrash.ts`, `restart.ts`, `design.ts`,
+  `race.ts`, `callsite.ts`, `hang.ts`, `why.ts`, `ratchet.ts`, `guards.ts`, `recovery.ts`), and observation
+  (`facts.ts`, `shape.ts`, `baseline.ts`, `checkgap.ts`, `testcount.ts`, `window.ts`).
+- Policy switches have one owner: `policiesFromEnv(env)` in `loop.ts` is the only place the harness `ANU_*`
+  switches are read, and every deps construction spreads it (`runtime/deps.ts`); the agent never reads
+  `process.env` itself. Defaults differ by entry point because the chat's settings file (`config/settings.ts`
+  `DEFAULT_ENV`) ships its own values:
+
+  | Policy | `anu run`/resume (env only) | chat/`-p` (settings defaults) | Off switch |
+  |---|---|---|---|
+  | thrash guard | on | on | `ANU_THRASH=0` |
+  | looped episodes | on | off (`ANU_LOOP=0`) | `ANU_LOOP=0` |
+  | restart-smart | off | off | — (`ANU_RESTART=1` turns on) |
+  | design switch | off | on (`ANU_DESIGN=1`) | — |
+  | call-site hint | off | on (`ANU_CALLSITE=1`) | — |
+  | hang guard | off | on (`ANU_HANG=1`) | — |
+  | failure reasons | off | on (`ANU_WHY=1`) | — |
+  | race | on when the project verify + a spare slot allow | off (`ANU_RACE=0`) | `ANU_RACE=0` |
+  | prompt mode | `short` | `full` | set `ANU_PROMPT` |
+  | progress nudge, adaptive think | off | off | — |
+
+  When a small model misbehaves, triage in this order: kill the always-on guards (`ANU_THRASH=0`, `ANU_LOOP=0`),
+  then A/B the prompt mode, then read the calltrace for the turn.
 - `src/runtime/` — the chat. `chat.ts` orchestrates; `restore-ops.ts` undoes a message's file changes; `run-store.ts`
   writes turn marks and checkpoints. ACP depends on the slim `ChatRuntimeApi` interface and the event
   types in `chat-api.ts`; the TUI and the SDK's `ParmanuSession.runtime` use the `ChatRuntime` class,
@@ -83,8 +107,8 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   directory name is the domain noun importers already say; merging them into a support drawer would churn every
   import path for no seam gained. Judge a directory by whether its name carries meaning, not by its file count.
 - `src/agent/agent.ts` is a hard facade, not a suggestion: production code under `src/` outside `src/agent/`
-  imports none of its internals (`loop.ts`, `state.ts`, `session.ts`, `checkpoint.ts`, the policy `*FromEnv`
-  factories, …) directly. `tests/agent-boundary.test.ts` fails on a new bypass in `src/`; the test tree is
+  imports none of its internals (`loop.ts`, `state.ts`, `session.ts`, `checkpoint.ts`, the per-policy
+  `*FromEnv` factories behind `policiesFromEnv`, …) directly. `tests/agent-boundary.test.ts` fails on a new bypass in `src/`; the test tree is
   exempt, since `tests/agent/` exercises internals white-box on purpose.
   The session names are three different things:
   `src/agent/session.ts` is the session-file format (`Session`; importers outside the package alias it, as in `SessionFile`),
@@ -125,3 +149,10 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   specification's stricter rule because a skill's name is its directory's.
 - Hooks under Claude Code events that parmanu does not fire are skipped quietly and named by `/hooks`; a name that is
   no event at all warns (it is probably a typo).
+- A classified 400/422 sanitization (pictures dropped, carried-over reasoning stripped) is pending state until the
+  resend it provokes succeeds; only then is it promoted to the persisted flags and counted in the ledger. A resend
+  that fails for an unrelated reason leaves the stored session exactly as it was.
+- Model usage is priced when it is ledgered (`loop.ts` stores `cost` at the rates then in force), and the harness
+  meter line sums those stored values; repricing the whole ledger at today's rates would rewrite history whenever
+  the model changes mid-session. Records written before pricing existed have no `cost` and are the only ones
+  repriced.

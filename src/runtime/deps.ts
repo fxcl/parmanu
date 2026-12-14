@@ -1,17 +1,5 @@
 import { join } from 'node:path';
-import {
-  type AgentDeps,
-  adaptiveThinkFromEnv,
-  callSiteFromEnv,
-  designFromEnv,
-  detectWindow,
-  hangFromEnv,
-  loopFromEnv,
-  promptModeFromEnv,
-  restartFromEnv,
-  thinkFromEnv,
-  whyFromEnv,
-} from '../agent/agent';
+import { type AgentDeps, detectWindow, policiesFromEnv, thinkFromEnv } from '../agent/agent';
 import type { RunDeps } from '../run/types';
 import { LibIndex } from '../libindex/index';
 import { resolveVerifyCmd } from '../verify/verify';
@@ -23,28 +11,10 @@ export interface AgentSetup {
   baseUrl: string;
   model: string;
   apiKey: string | undefined;
+  /** The one environment every harness switch is read from (settings-applied for chat/-p, io.env for run/resume). */
   env: Env;
   runId: string;
-  /**
-   * Hand the agent its harness switches read from `env`, so it never reads process.env (chat and -p, whose env has
-   * the settings applied). False for `anu run` / `resume`: they keep reading process.env as at a339c66.
-   */
-  explicit: boolean;
   err(s: string): void;
-}
-
-/** Every AgentDeps field the agent would otherwise read from process.env. */
-export function harnessFromEnv(env: Env): Partial<AgentDeps> {
-  return {
-    promptMode: promptModeFromEnv(env),
-    loop: loopFromEnv(env),
-    restart: restartFromEnv(env),
-    design: designFromEnv(env),
-    callsite: callSiteFromEnv(env),
-    hang: hangFromEnv(env),
-    why: whyFromEnv(env),
-    adaptiveThink: adaptiveThinkFromEnv(env),
-  };
 }
 
 export async function buildAgentDeps(s: AgentSetup): Promise<{ deps: AgentDeps; close(): void }> {
@@ -67,7 +37,7 @@ export async function buildAgentDeps(s: AgentSetup): Promise<{ deps: AgentDeps; 
     ...(projectVerify ? { projectVerify } : {}),
     // One sampling lane per slot beyond the agent's: np=4 gives three. ANU_RACE_LANES overrides.
     ...(racing ? { race: { lanes: Number(env.ANU_RACE_LANES) || Math.max(1, (win.slots ?? 2) - 1) } } : {}),
-    ...(s.explicit ? harnessFromEnv(env) : {}),
+    ...policiesFromEnv(env),
   };
   return { deps, close: () => lib?.close() };
 }

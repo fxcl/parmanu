@@ -76,6 +76,17 @@ describe('App', () => {
     app.quit();
   });
 
+  test('the footer cost sums the cost stored in the ledger record, not a repricing at current rates', async () => {
+    // fake-model has no catalog price, so repricing by tokens reads $0; the server-reported cost stored
+    // in the llm record at write time is what the footer must show.
+    const llm = new FakeLLM([{ content: 'priced reply', usage: { prompt: 10, completion: 5, cost: 12.34 } }]);
+    const { app, term } = setup(llm, { cols: 200 });
+    term.send('hello?\r');
+    await until(() => term.text().includes('priced reply'));
+    await until(() => term.text().includes('$12.34'));
+    app.quit();
+  });
+
   test("escapes and styles in the model's reply and in a tool's arguments never reach the terminal; the text does", async () => {
     const { app, term } = setup(
       new FakeLLM([

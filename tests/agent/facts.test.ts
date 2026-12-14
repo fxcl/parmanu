@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,10 +39,6 @@ function setup(profile = profileFor('fake-model'), sessionModel = 'fake-model') 
   return { a, ledger };
 }
 
-afterEach(() => {
-  delete process.env.ANU_PROGRESS_NUDGE;
-});
-
 describe('turnFacts signals', () => {
   test('no cost is shown when the model has no price', () => {
     const { a, ledger } = setup();
@@ -56,6 +52,17 @@ describe('turnFacts signals', () => {
     ledger.append('llm', { prompt: 1_000_000, completion: 500_000, cached: 100_000 });
     // (900k * $3 + 100k * $0.3 + 500k * $15) / 1M = $10.23
     expect(turnFacts(a)).toContain('cost ~$10.23');
+  });
+
+  test('a stored cost is summed as written, not repriced at the current model rates', () => {
+    const profile = { ...profileFor('fake-model'), cost: { input: 3, output: 15, cacheRead: 0.3 } };
+    const { a, ledger } = setup(profile, 'old-model');
+    // Priced when ledgered under the old model; at today's rates this usage would read $10.23.
+    ledger.append('llm', { prompt: 1_000_000, completion: 500_000, cached: 100_000, cost: 1.5 });
+    expect(turnFacts(a)).toContain('cost ~$1.50');
+    // The sum is cached by record count, and a new record invalidates it.
+    ledger.append('llm', { prompt: 0, completion: 0, cost: 0.5 });
+    expect(turnFacts(a)).toContain('cost ~$2.00');
   });
 
   test('a model changed since the session began is said plainly', () => {
@@ -76,7 +83,7 @@ describe('turnFacts signals', () => {
     a.turn = 7;
     a.lastTextTurn = 1;
     expect(turnFacts(a)).not.toContain('Progress:');
-    process.env.ANU_PROGRESS_NUDGE = '1';
+    a.deps.progressNudge = true;
     expect(turnFacts(a)).toContain('Progress: 5 turns');
     a.lastTextTurn = 6;
     expect(turnFacts(a)).not.toContain('Progress:');

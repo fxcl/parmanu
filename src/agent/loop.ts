@@ -17,7 +17,14 @@ import { DONE_NUDGE, taskMessage } from './prompt';
 import { checkFiles, failingEntries } from './ratchet';
 import { closeness, describeRun } from './thrash';
 import { FINISH } from './tools';
-import { validateArgs } from './schemas';
+import { promptModeFromEnv, validateArgs } from './schemas';
+import { costOf } from '../llm/profiles';
+import { loopFromEnv } from './looper';
+import { restartFromEnv } from './restart';
+import { designFromEnv } from './design';
+import { callSiteFromEnv } from './callsite';
+import { hangFromEnv } from './hang';
+import { whyFromEnv } from './why';
 import { atCheckpoint, restoreCheckpoint, takeCheckpoint } from './checkpoint';
 import { compact, maybeCompact } from './compaction';
 import { adoptBest, designPass, loopPass, restartPass, thrashNote } from './recovery';
@@ -202,6 +209,24 @@ export function thinkFromEnv(env: Record<string, string | undefined>): { deep: n
   return d > 0 && r > 0 ? { deep: d, routine: r } : DEFAULT_THINK;
 }
 
+/** The one place the harness ANU_* switches are read. Every deps construction that honors them (chat, -p, run,
+ * resume) spreads this over its deps, so a run's policies never depend on which entry point built them or on
+ * process.env reaching the agent by a second path. */
+export function policiesFromEnv(env: Record<string, string | undefined>): Pick<AgentDeps, 'promptMode' | 'loop' | 'restart' | 'design' | 'callsite' | 'hang' | 'why' | 'adaptiveThink' | 'thrash' | 'progressNudge'> {
+  return {
+    promptMode: promptModeFromEnv(env),
+    loop: loopFromEnv(env),
+    restart: restartFromEnv(env),
+    design: designFromEnv(env),
+    callsite: callSiteFromEnv(env),
+    hang: hangFromEnv(env),
+    why: whyFromEnv(env),
+    adaptiveThink: adaptiveThinkFromEnv(env),
+    thrash: env.ANU_THRASH !== '0',
+    progressNudge: env.ANU_PROGRESS_NUDGE === '1',
+  };
+}
+
 async function end(a: State, summary: string, why: 'finish' | 'idle' | 'limit' | 'stated'): Promise<RunResult> {
   const { root } = a.deps;
   if (a.race && a.deps.projectVerify && (await projectRun(a)).code !== 0) {
@@ -296,7 +321,7 @@ async function loop(a: State): Promise<RunResult> {
   // The clock is the limit; 400 only stops a runaway.
   const maxTurns = deps.maxTurns ?? (a.looper ? 400 : 150);
   const think = deps.think ?? DEFAULT_THINK;
-  const adaptive = deps.adaptiveThink ?? adaptiveThinkFromEnv(process.env);
+  const adaptive = deps.adaptiveThink === true;
   const doneAfter = deps.doneAfter ?? 3;
   const requestOptions = (signal?: AbortSignal): TurnRequestOptions => ({
     maxTokens: budget.reserve,
@@ -341,15 +366,15 @@ async function loop(a: State): Promise<RunResult> {
       // it refuses (the moved-endpoint signature case): the same turn once without any of it. A plain
       // schema 400 names neither, so it changes nothing and ends the run below instead of eating a picture.
       if (e instanceof RequestRejectedError && (e.status === 400 || e.status === 422)) {
-        if (e.kind === 'image' && !a.imagesDropped && a.session.messages.some((m) => m.images?.length)) {
-          a.imagesDropped = true;
-          deps.ledger.append('request_sanitized', { status: e.status, dropped: 'images', turn: a.turn });
+        // Pending, not yet the persisted flags: only a successful resend promotes them (below), so a resend
+        // that fails for an unrelated reason leaves no permanent trace in the stored state or the ledger.
+        if (e.kind === 'image' && !a.imagesDropped && !a.pendingImages && a.session.messages.some((m) => m.images?.length)) {
+          a.pendingImages = { status: e.status };
           a.turn--;
           continue;
         }
-        if (e.kind === 'reasoning' && !a.reasoningStripped) {
-          a.reasoningStripped = true;
-          deps.ledger.append('request_sanitized', { status: e.status, dropped: 'reasoning', turn: a.turn });
+        if (e.kind === 'reasoning' && !a.reasoningStripped && !a.pendingReasoning) {
+          a.pendingReasoning = { status: e.status };
           a.turn--;
           continue;
         }
@@ -363,6 +388,21 @@ async function loop(a: State): Promise<RunResult> {
       continue;
     }
     session.observe(r.usage.prompt, countBefore, built.unpersistedTokens, built.requestHash);
+    // The resend this reply answers succeeded, so any pending sanitization is now proven: promote it to the
+    // persisted flags and only now count it in the ledger.
+    if (a.pendingImages) {
+      a.imagesDropped = true;
+      deps.ledger.append('request_sanitized', { status: a.pendingImages.status, dropped: 'images', turn: a.turn });
+      a.pendingImages = null;
+    }
+    if (a.pendingReasoning) {
+      a.reasoningStripped = true;
+      deps.ledger.append('request_sanitized', { status: a.pendingReasoning.status, dropped: 'reasoning', turn: a.turn });
+      a.pendingReasoning = null;
+    }
+    // Price the usage now, at the rates in force for this reply, so the meter line in facts.ts never
+    // reprices history after a mid-session model change. The server's own cost, when it sends one, wins.
+    const priced = r.usage.cost ?? (deps.profile.cost ? costOf({ prompt: r.usage.prompt, completion: r.usage.completion, cacheHit: r.cache?.hit ?? 0 }, deps.profile.cost) : undefined);
     deps.ledger.append('llm', {
       turn: a.turn,
       prompt: r.usage.prompt,
@@ -376,7 +416,7 @@ async function loop(a: State): Promise<RunResult> {
       toolsHash: built.metadata.toolsHash,
       sections: built.metadata.sections,
       ...(r.cache ? { cached: r.cache.hit } : {}),
-      ...(r.usage.cost !== undefined ? { cost: r.usage.cost } : {}),
+      ...(priced !== undefined ? { cost: priced } : {}),
     });
     a.deep = false;
     if (r.content.trim()) a.lastTextTurn = a.turn;

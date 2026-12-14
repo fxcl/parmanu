@@ -12,12 +12,11 @@ import { norm, resolveInRoot, type Tool, type ToolContext } from '../tools/types
 import { budgetFor, type Budget } from './window';
 import { Loops, Repeats } from './guards';
 import { Thrash, type Best } from './thrash';
-import { Looper, loopFromEnv, type LoopOpts } from './looper';
-import { Restarter, restartFromEnv, type RestartOpts } from './restart';
-import { CallSiteTracker, callSiteFromEnv } from './callsite';
-import { HangGuard, hangFromEnv } from './hang';
-import { whyFromEnv } from './why';
-import { Designer, designFromEnv, type DesignOpts } from './design';
+import { LOOP, Looper, type LoopOpts } from './looper';
+import { Restarter, type RestartOpts } from './restart';
+import { CallSiteTracker } from './callsite';
+import { HangGuard } from './hang';
+import { Designer, type DesignOpts } from './design';
 import type { Checkpoint } from './checkpoint';
 import type { Race } from './race';
 import type { Session, SessionRecord } from './session';
@@ -54,11 +53,14 @@ export interface CoreDeps {
   doneAfter?: number;
 }
 
-/** Small-model recovery policies and run shaping. Every field may be left undefined to read its ANU_* switch. */
+/** Small-model recovery policies and run shaping. An unset field means the policy's built-in default (loop on,
+ * the opt-in policies off, thrash on); construction sites that honor ANU_* switches pass policiesFromEnv(env)
+ * from loop.ts, so the agent itself never reads process.env. */
 export interface PolicyOpts {
   /** Thinking tokens: deep on the first turn and after a failure, routine otherwise. */
   think?: { deep: number; routine: number };
-  /** Adaptive thinking: deep turns ask the model to think, routine turns ask it not to. Undefined reads ANU_ADAPTIVE_THINK. */
+  /** Adaptive thinking: deep turns ask the model to think, routine turns ask it not to. Undefined = off unless
+   * policiesFromEnv set it from ANU_ADAPTIVE_THINK. */
   adaptiveThink?: boolean;
   /** A check run longer than this gets one note asking for a faster check. */
   slowCheckMs?: number;
@@ -72,20 +74,24 @@ export interface PolicyOpts {
     /** Agent turns without more tests passing before the race's best near-miss may replace the agent's code. */
     stallTurns?: number;
   };
-  /** Looped episodes (looper.ts); null turns them off. Defaults to ANU_LOOP* from the environment. */
+  /** Looped episodes (looper.ts); null turns them off. Undefined = on with LOOP defaults, unless policiesFromEnv set it from ANU_LOOP*. */
   loop?: LoopOpts | null;
-  /** RestartSmart options; null turns it off, undefined reads ANU_RESTART. */
+  /** RestartSmart options; null turns it off, undefined = off unless policiesFromEnv set it from ANU_RESTART. */
   restart?: RestartOpts | null;
-  /** Design switch on stall (design.ts); null turns it off, undefined reads ANU_DESIGN. */
+  /** Design switch on stall (design.ts); null turns it off, undefined = off unless policiesFromEnv set it from ANU_DESIGN. */
   design?: DesignOpts | null;
-  /** Call-site hint on a repeated compile error (callsite.ts); undefined reads ANU_CALLSITE. */
+  /** Call-site hint on a repeated compile error (callsite.ts); undefined = off unless policiesFromEnv set it from ANU_CALLSITE. */
   callsite?: boolean;
-  /** Hang guard: scaled check timeout and a hang note (hang.ts); undefined reads ANU_HANG. */
+  /** Hang guard: scaled check timeout and a hang note (hang.ts); undefined = off unless policiesFromEnv set it from ANU_HANG. */
   hang?: boolean;
-  /** Failure reasons after the output tail (why.ts); undefined reads ANU_WHY. */
+  /** Failure reasons after the output tail (why.ts); undefined = off unless policiesFromEnv set it from ANU_WHY. */
   why?: boolean;
-  /** The longer standing guide (prompt.ts LONG_GUIDE) or the full one with long tool descriptions (fullprompt.ts). Undefined reads ANU_PROMPT. */
+  /** The longer standing guide (prompt.ts LONG_GUIDE) or the full one with long tool descriptions (fullprompt.ts). Undefined = short unless policiesFromEnv set it from ANU_PROMPT. */
   promptMode?: PromptMode;
+  /** Rewrite-thrash guard (thrash.ts); on unless false. ANU_THRASH=0 turns it off for A/B runs and triage. */
+  thrash?: boolean;
+  /** One progress reminder after five silent turns (facts.ts); undefined = off unless policiesFromEnv set it from ANU_PROGRESS_NUDGE. */
+  progressNudge?: boolean;
 }
 
 /** Chat-only wiring: undefined in `anu run`, resume and evals, where nobody steers, permits or hooks a call. */
@@ -153,6 +159,11 @@ export interface State {
   /** The server rejected carried-over reasoning (400/422, the moved-endpoint sign): thinking blocks and vendor
    * reasoning details are left out of what is sent from now on, in this session. */
   reasoningStripped: boolean;
+  /** A classified rejection asked for a resend without pictures; not yet proven, so never persisted. The resend
+   * either succeeds (and promotes this to imagesDropped) or the run ends with no trace in the stored state. */
+  pendingImages: { status: number } | null;
+  /** Same promotion discipline as pendingImages, for carried-over reasoning. */
+  pendingReasoning: { status: number } | null;
   /** An automatic compaction would not have shrunk the conversation, so it was skipped until real growth re-arms it. */
   compactBlocked: boolean;
   /** Conversation size in tokens when compaction was blocked; automatic compaction retries past it plus real growth. */
@@ -205,6 +216,9 @@ export interface State {
   packet: string;
   /** The last loop turn whose reply carried text to the person; the progress nudge counts silent turns from here. */
   lastTextTurn: number;
+  /** Ledgered spend from facts.ts, keyed by the llm-record count it summed: recomputing it every turn would
+   * rescan the whole ledger twice per request. Runtime-only, never persisted. */
+  costCache: { records: number; spent: number } | null;
 }
 
 export const persisted = (a: State) => ({
@@ -265,6 +279,8 @@ export function newState(deps: AgentDeps, session: Session, task: string, base: 
     overflowed: false,
     imagesDropped: false,
     reasoningStripped: false,
+    pendingImages: null,
+    pendingReasoning: null,
     compactBlocked: false,
     compactBlockedAt: 0,
     ratchet: [],
@@ -286,25 +302,19 @@ export function newState(deps: AgentDeps, session: Session, task: string, base: 
     adopted: 0,
     refusedTurns: 0,
     loops: new Loops(),
-    thrash: new Thrash(),
-    looper: (() => {
-      const o = deps.loop !== undefined ? deps.loop : loopFromEnv(process.env);
-      return o ? new Looper(o) : null;
-    })(),
-    restarter: (() => {
-      const o = deps.restart !== undefined ? deps.restart : restartFromEnv(process.env);
-      return o ? new Restarter(o) : null;
-    })(),
-    callsites: (deps.callsite ?? callSiteFromEnv(process.env)) ? new CallSiteTracker() : null,
-    hang: (deps.hang ?? hangFromEnv(process.env)) ? new HangGuard() : null,
-    why: deps.why ?? whyFromEnv(process.env),
+    thrash: new Thrash(deps.thrash !== false),
+    // No process.env reads here: an unset field is the policy default (loop on with its defaults, the opt-in
+    // policies off). Sites that honor ANU_* switches pass policiesFromEnv(env) in deps instead.
+    looper: deps.loop ? new Looper(deps.loop) : deps.loop === null ? null : new Looper({ checks: LOOP.checks, tokens: LOOP.tokens }),
+    restarter: deps.restart ? new Restarter(deps.restart) : null,
+    callsites: deps.callsite ? new CallSiteTracker() : null,
+    hang: deps.hang ? new HangGuard() : null,
+    why: deps.why === true,
     lastTextTurn: 0,
-    designer: (() => {
-      const o = deps.design !== undefined ? deps.design : designFromEnv(process.env);
-      return o ? new Designer(o) : null;
-    })(),
+    designer: deps.design ? new Designer(deps.design) : null,
     lastScore: -1,
     packet: '',
+    costCache: null,
   };
 }
 

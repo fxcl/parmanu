@@ -57,6 +57,12 @@ export interface Best {
 }
 
 export class Thrash {
+  /** ANU_THRASH=0 (see policiesFromEnv): a disabled guard records nothing and never blocks a write, so a run
+   * can be A/B-compared or triaged with the guard fully out of the way. Resets must carry this flag over. */
+  readonly enabled: boolean;
+  constructor(enabled = true) {
+    this.enabled = enabled;
+  }
   best: Best | null = null;
   /** Closeness of the latest check run (Infinity once one passed): the looper compares it with the best. */
   last = -1;
@@ -69,6 +75,7 @@ export class Thrash {
 
   /** A write that replaced a file that already existed. */
   onRewrite(path: string): void {
+    if (!this.enabled) return;
     this.rewrites.set(path, (this.rewrites.get(path) ?? 0) + 1);
   }
 
@@ -76,6 +83,9 @@ export class Thrash {
   onFail(turn: number, code: number, output: string, snapshot: () => Checkpoint): boolean {
     const score = closeness(code, output);
     this.last = score;
+    // Disabled: closeness is still tracked for the looper's comparisons, but no best version is kept,
+    // so due() can never fire and no write is ever blocked.
+    if (!this.enabled) return false;
     if (!this.best || score > this.best.score) {
       this.best = { cp: snapshot(), score, turn, output };
       this.rewrites.clear();

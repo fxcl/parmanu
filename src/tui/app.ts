@@ -414,7 +414,9 @@ export class App {
           this.turnDone += completion;
           this.stepChars = 0;
           this.stats.ctxUsed = prompt;
-          this.stats.cost += costOf({ prompt, completion, cacheHit: Number(e.r.cached ?? 0) }, this.runtime.costRates());
+          // The ledger record was priced when written (loop.ts, server-reported cost wins); sum it as stored
+          // rather than repricing at today's rates, so the footer matches the harness meter line.
+          this.stats.cost += typeof e.r.cost === 'number' ? e.r.cost : costOf({ prompt, completion, cacheHit: Number(e.r.cached ?? 0) }, this.runtime.costRates());
         } else if ((e.r.t === 'run_start' || e.r.t === 'model_change') && typeof e.r.window === 'number') this.stats.window = e.r.window;
         break;
       case 'agent': {

@@ -87,10 +87,9 @@ export interface TaskOpts {
   /** The positionals after the command: the task words, or the run id to resume. */
   rest: string[];
   v: RunFlags;
-  /** The environment the run reads: io.env for run/resume, io.env with the settings applied for -p. */
+  /** The environment the run reads: io.env for run/resume, io.env with the settings applied for -p. Every
+   * harness switch is read from this one environment (see policiesFromEnv). */
   env: Env;
-  /** Hand the agent its harness switches from `env` (see AgentSetup.explicit). */
-  explicit: boolean;
 }
 
 export async function main(argv: string[], io: CliIO): Promise<number> {
@@ -150,7 +149,7 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
       io.err(`parmanu: ${(e as Error).message}`);
       return 1;
     }
-    return runTask({ root, cmd: 'run', rest: parsed.positionals, v: { ...v, agent: true, headless: true }, env, explicit: true }, io);
+    return runTask({ root, cmd: 'run', rest: parsed.positionals, v: { ...v, agent: true, headless: true }, env }, io);
   }
   if (cmd === 'ledger') return showLedger(root, rest[0], io);
   if (cmd !== 'run' && cmd !== 'resume') {
@@ -158,7 +157,7 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
     io.err(cmd ? `unknown command: ${cmd}\n${USAGE}` : USAGE);
     return 1;
   }
-  return runTask({ root, cmd, rest, v, env: io.env, explicit: false }, io);
+  return runTask({ root, cmd, rest, v, env: io.env }, io);
 }
 
 /** Splits rule lists the way Claude Code takes them: `--allowedTools "Bash(git *),Read" Edit`. */
@@ -407,7 +406,7 @@ export async function runTask(o: TaskOpts, io: CliIO): Promise<number> {
   let res: RunResult;
   try {
     if (v.agent || resuming) {
-      const built = await buildAgentDeps({ base: deps, baseUrl, model, apiKey, env, runId, explicit: o.explicit, err: io.err });
+      const built = await buildAgentDeps({ base: deps, baseUrl, model, apiKey, env, runId, err: io.err });
       try {
         res = resuming ? await resumeAgent(built.deps) : await runAgent(built.deps, task);
       } finally {

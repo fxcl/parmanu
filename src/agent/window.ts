@@ -45,7 +45,7 @@ export async function detectWindow(
   baseUrl: string,
   model: string,
   apiKey: string | undefined,
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined>,
   f: Fetch = fetch,
 ): Promise<Window> {
   const forced = Number(env.ANU_CTX);
