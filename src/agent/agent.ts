@@ -10,7 +10,7 @@ export { newState, restoreState } from './state';
 export { Session, estimate, type SessionRecord } from './session';
 export { turnFacts } from './facts';
 export { estimateInputTokens, estimateTotalTokens } from './request';
-export { contextParts } from './prompts';
+export { contextParts } from './prompt';
 export { runAgent, resumeAgent, continueAgent, compactNow, DEFAULT_THINK, thinkFromEnv, policiesFromEnv } from './loop';
 export {
   type Checkpoint,

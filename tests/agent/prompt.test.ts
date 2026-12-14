@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { FULL_GUIDE, FULL_TOOL_DOCS, SUBAGENT_GUIDE } from '../../src/agent/fullprompt';
 import { COMPACT_REQUEST, LONG_GUIDE, promptSections, SPLIT_COMPACT_REQUEST, type PromptSectionsMode } from '../../src/agent/prompt';
-import { systemFor } from '../../src/agent/prompts';
+import { systemFor } from '../../src/agent/prompt';
 import { schemasFor } from '../../src/agent/schemas';
 import type { AgentDeps } from '../../src/agent/state';
 

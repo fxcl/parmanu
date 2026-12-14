@@ -13,7 +13,7 @@ import { ledgerHint, libraryNote } from '../libindex/hints';
 import { startRace } from './race';
 import { Session } from './session';
 import { stallNote } from './guards';
-import { DONE_NUDGE, taskMessage } from './prompt';
+import { CHAT_SAY_IT, DONE_NUDGE, STUCK_NOTE, systemFor, taskMessage } from './prompt';
 import { checkFiles, failingEntries } from './ratchet';
 import { closeness, describeRun } from './thrash';
 import { FINISH } from './tools';
@@ -31,7 +31,6 @@ import { adoptBest, designPass, loopPass, restartPass, thrashNote } from './reco
 import { closer, editedTracked, markGreen, NO_SOURCE_CHANGE, projectBlocksEnd, projectRun, runCheck, runTool, SHOWS_FAILURE, shown, sourceChanged, tail } from './checks';
 import { diffNow } from './facts';
 import { buildTurnRequest, estimateTurnRequest, type TurnRequestOptions } from './request';
-import { CHAT_SAY_IT, STUCK_NOTE, systemFor } from './prompts';
 import { newState, persisted, projectCheckNote, restoreState, type AgentDeps, type Persisted, type State } from './state';
 
 /** images (chat only) go with the first user message; a later rebuild of that message from the packet leaves them out. */

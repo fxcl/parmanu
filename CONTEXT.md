@@ -55,10 +55,10 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
 - `src/agent/` — the loop and its policies; `agent.ts` is the public surface the rest of the code imports. `request.ts`
   assembles one model request and accounts for messages, tools, images and output reserve; `loop.ts` is the state
   machine (`looper.ts` is another thing: the looped-episode policy); `state.ts` the run state;
-  `schemas.ts` the tool surface; `prompts.ts` the system message and the harness's fixed words for a run, built on the
-  prompt texts of `prompt.ts`; `checks.ts` the check and the tool calls of a turn; `compaction.ts` the
+  `schemas.ts` the tool surface; `prompt.ts` the prompt texts, the system message assembled from them, and the
+  harness's fixed words for a run; `checks.ts` the check and the tool calls of a turn; `compaction.ts` the
   summarize-and-rebase; `recovery.ts` the policies above; `facts.ts` what the harness observes; `session.ts` the
-  record format and replay. The flat directory groups as: request assembly (`request.ts`, `prompts.ts`, `prompt.ts`,
+  record format and replay. The flat directory groups as: request assembly (`request.ts`, `prompt.ts`,
   `fullprompt.ts`, `schemas.ts`, `tools.ts`), loop core (`loop.ts`, `state.ts`, `session.ts`, `checks.ts`,
   `compaction.ts`, `checkpoint.ts`), recovery policies (`looper.ts`, `thrash.ts`, `restart.ts`, `design.ts`,
   `race.ts`, `callsite.ts`, `hang.ts`, `why.ts`, `ratchet.ts`, `guards.ts`, `recovery.ts`), and observation
@@ -83,8 +83,8 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
 
   When a small model misbehaves, triage in this order: kill the always-on guards (`ANU_THRASH=0`, `ANU_LOOP=0`),
   then A/B the prompt mode, then read the calltrace for the turn.
-- `src/runtime/` — the chat. `chat.ts` orchestrates; `restore-ops.ts` undoes a message's file changes; `run-store.ts`
-  writes turn marks and checkpoints. ACP depends on the slim `ChatRuntimeApi` interface and the event
+- `src/runtime/` — the chat. `chat.ts` orchestrates and writes turn marks and checkpoints; `restore-ops.ts` undoes a
+  message's file changes. ACP depends on the slim `ChatRuntimeApi` interface and the event
   types in `chat-api.ts`; the TUI and the SDK's `ParmanuSession.runtime` use the `ChatRuntime` class,
   since the SDK's is a published type and callers may use more of the runtime than the wrapper covers.
   `session/build.ts` is the one place that constructs it. Undoing a message goes through three layers, bottom-up: `agent/checkpoint.ts`
@@ -114,7 +114,7 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   `src/agent/session.ts` is the session-file format (`Session`; importers outside the package alias it, as in `SessionFile`),
   `src/session/build.ts` assembles a chat session (`BuiltSession`), and `src/sessions/`
   stores run directories on disk. Likewise `loop.ts` is the state machine and `looper.ts` one policy inside it;
-  the five prompt files are `prompt.ts` (texts), `prompts.ts` (assembly), `fullprompt.ts` (long variant),
+  the four prompt files are `prompt.ts` (texts and assembly), `fullprompt.ts` (long variant),
   `resources/prompts.ts` (user prompt resources) and `foreman/prompts.ts` (foreman-only).
 - `AgentDeps` is `CoreDeps & PolicyOpts & ChatHooks` (`src/agent/state.ts`): what a run cannot do without,
   its small-model policies, and chat-only wiring. Runs and evals leave `ChatHooks` undefined.
@@ -125,7 +125,7 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   provider contract, which also covers the `makeClient` factory path. Project trust
   (`isTrusted`/`trustProject`) lives in `src/config/trust.ts` and is imported from there — the registry only
   consumes it, it does not re-export it.
-- Tool and extension ownership: `src/tools/` defines tools; `src/runtime/toolset.ts` assembles the chat's
+- Tool and extension ownership: `src/tools/` defines tools; the chat (`src/runtime/chat.ts`) assembles its
   extra tools in offer order; `src/ext/` hosts hooks and extension tools at runtime; `src/packages/` installs
   and distributes packages; `src/resources/` loads skills, prompts and styles from disk. A new concept
   belongs in exactly one of them — in particular, do not grow `src/runtime/chat.ts` or `src/cli.ts` as a

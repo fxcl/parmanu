@@ -19,7 +19,7 @@ export type PromptMode = 'short' | 'long' | 'full' | 'freehand';
 export const promptModeFromEnv = (env: Record<string, string | undefined>): PromptMode =>
   env.ANU_PROMPT === 'full' ? 'full' : env.ANU_PROMPT === 'long' ? 'long' : env.ANU_PROMPT === 'freehand' ? 'freehand' : 'short';
 export const modeOf = (deps: AgentDeps): PromptMode => deps.promptMode ?? 'short';
-// A subagent's role outranks the run's prompt mode here too (prompts.ts picks its guide the same way), so a
+// A subagent's role outranks the run's prompt mode here too (prompt.ts picks its guide the same way), so a
 // chat subagent inheriting promptMode 'full' from its parent does not pay for full tool descriptions.
 const baseSchemas = (deps: AgentDeps) =>
   deps.role !== 'subagent' && modeOf(deps) === 'full' ? (deps.lib ? FULL.lib : FULL.plain) : deps.lib ? LIB_SCHEMAS : SCHEMAS;
