@@ -23,6 +23,7 @@ function systemSections(deps: AgentDeps, task: string): PromptSection[] {
     lookup: Boolean(deps.lib) && (!deps.only || deps.only.includes('lookup')),
     long: modeOf(deps) === 'long',
     full: modeOf(deps) === 'full',
+    freehand: modeOf(deps) === 'freehand',
     subagent: deps.role === 'subagent',
   };
   const sections: PromptSection[] = deps.system?.replace !== undefined

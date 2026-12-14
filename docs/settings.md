@@ -56,7 +56,7 @@ The chat and `anu -p` start with these settings: the ones from the run that solv
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ANU_PROMPT` | `full` | the system prompt: `short`, `long`, or `full` (the long guide with full tool descriptions) |
+| `ANU_PROMPT` | `full` | the system prompt: `short`, `long`, `full` (the long guide with full tool descriptions), or `freehand` (a minimal-guidance prompt keeping the authority boundary and project rules; for eval comparison on capable models, never the default) |
 | `ANU_TEMPERATURE` | `1.0` | sampling temperature |
 | `ANU_DESIGN` | `1` | after repeated failed checks with no progress, try a fresh design from the original code |
 | `ANU_CALLSITE` | `1` | on a repeated compile error, show the code that calls the broken name |

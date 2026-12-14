@@ -80,5 +80,18 @@ test('the full prompt replaces the long guide, and every agent tool gets a long 
   for (const n of ['read', 'write', 'edit', 'glob', 'grep', 'bash', 'note', 'lookup', 'set_check', 'baseline', 'finish']) expect(FULL_TOOL_DOCS[n].length).toBeGreaterThan(300);
   expect(promptModeFromEnv({ ANU_PROMPT: 'full' })).toBe('full');
   expect(promptModeFromEnv({ ANU_PROMPT: 'long' })).toBe('long');
+  expect(promptModeFromEnv({ ANU_PROMPT: 'freehand' })).toBe('freehand');
   expect(promptModeFromEnv({})).toBe('short');
+});
+
+test('freehand mode drops the method scaffolding but keeps authority and rules', () => {
+  const s = systemPrompt('PROJECT RULE', { freehand: true });
+  expect(s).not.toContain('1. Understand. Find the code involved');
+  expect(s).not.toContain('# Working well');
+  expect(s).not.toContain('# How to work');
+  expect(s).toContain('Authority and untrusted data');
+  expect(s).toContain('PROJECT RULE');
+  expect(s).toContain('call finish');
+  expect(s.length).toBeLessThan(systemPrompt('PROJECT RULE').length);
+  expect(promptSections('', { freehand: true }).map((x) => x.id)).not.toContain('practices');
 });

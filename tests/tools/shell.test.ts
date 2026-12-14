@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { bashTool, hostGit } from '../../src/tools/bash';
-import { cleanEnv, pipefail, runShell } from '../../src/tools/shell';
+import { cleanEnv, collectBoundedText, pipefail, runShell } from '../../src/tools/shell';
 import { makeCtx } from '../helpers/ctx';
 import { makeRepo } from '../helpers/repo';
 
@@ -10,6 +10,71 @@ test('runShell captures stdout, stderr and the exit code', async () => {
   expect(r.output).toContain('out');
   expect(r.output).toContain('err');
   expect(r.timedOut).toBe(false);
+});
+
+test('collectBoundedText keeps head and tail and marks the omitted middle', async () => {
+  const enc = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(enc.encode('START'));
+      for (let i = 0; i < 10; i++) c.enqueue(enc.encode('x'.repeat(1000)));
+      c.enqueue(enc.encode('END'));
+      c.close();
+    },
+  });
+  const out = await collectBoundedText(stream, 2000);
+  expect(out.startsWith('START')).toBe(true);
+  expect(out.endsWith('END')).toBe(true);
+  expect(out).toContain('bytes omitted');
+  expect(out.length).toBeLessThan(2600);
+});
+
+test('collectBoundedText keeps multi-byte characters whole at the head and tail cuts', async () => {
+  const enc = new TextEncoder();
+  const oneChunk = (body: string) => new ReadableStream<Uint8Array>({ start(c) { c.enqueue(enc.encode(body)); c.close(); } });
+  // The first puts the head cut inside a character, the second the tail cut.
+  for (const body of [`a${'é'.repeat(3000)}`, `${'é'.repeat(3000)}a`]) {
+    const out = await collectBoundedText(oneChunk(body), 2000);
+    expect(out).not.toContain('\uFFFD');
+    expect(out).toContain('bytes omitted');
+    expect(out).toContain('é');
+  }
+});
+
+test('collectBoundedText passes small output through unchanged', async () => {
+  const out = await collectBoundedText(new Response('hello\n').body, 2000);
+  expect(out).toBe('hello\n');
+});
+
+test('collectBoundedText passes output between half and the keep limit through whole', async () => {
+  const enc = new TextEncoder();
+  const body = 'a'.repeat(1500);
+  const oneChunk = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(enc.encode(body));
+      c.close();
+    },
+  });
+  expect(await collectBoundedText(oneChunk, 2000)).toBe(body);
+  const chunked = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(enc.encode('START'));
+      for (let i = 0; i < 3; i++) c.enqueue(enc.encode('x'.repeat(600)));
+      c.enqueue(enc.encode('END'));
+      c.close();
+    },
+  });
+  const out = await collectBoundedText(chunked, 2000);
+  expect(out).toBe(`START${'x'.repeat(1800)}END`);
+});
+
+test('runShell bounds very large output instead of holding it whole', async () => {
+  const r = await runShell("printf START; head -c 6000000 /dev/zero | tr '\\000' 'x'; printf END", makeRepo({}), 30_000);
+  expect(r.code).toBe(0);
+  expect(r.output.startsWith('START')).toBe(true);
+  expect(r.output.endsWith('END')).toBe(true);
+  expect(r.output).toContain('bytes omitted');
+  expect(r.output.length).toBeLessThan(4_200_000);
 });
 
 test('runShell times out', async () => {

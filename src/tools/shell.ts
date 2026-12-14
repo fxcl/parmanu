@@ -66,6 +66,89 @@ export function shellArgv(cmd: string, env: Record<string, string | undefined> =
   return process.platform === 'win32' ? ['bash', '-c', cmd] : ['sh', '-c', cmd];
 }
 
+/** Output one shell stream may hold in memory: the first and last halves of this many bytes; the middle is marked, not kept. */
+export const SHELL_OUTPUT_KEEP_BYTES = 4_000_000;
+
+/**
+ * Reads a stream whole only up to `keepBytes`; past that it keeps the head and the tail (where errors and test
+ * verdicts live) and names what was omitted, so a runaway command cannot grow memory without bound before the
+ * loop's spill/trim ever sees the output. A stream that fails mid-read yields what was collected.
+ */
+export async function collectBoundedText(
+  stream: ReadableStream<Uint8Array> | null,
+  keepBytes = SHELL_OUTPUT_KEEP_BYTES,
+): Promise<string> {
+  if (!stream) return '';
+  const half = Math.max(0, Math.floor(keepBytes / 2));
+  // The head holds up to the whole budget while the stream may still fit; only past it is the head cut to its share.
+  const headKeep = Math.max(0, keepBytes);
+  const head: Uint8Array[] = [];
+  let headBytes = 0;
+  const tail: Uint8Array[] = [];
+  let tailBytes = 0;
+  let total = 0;
+  const concat = (parts: Uint8Array[]) => {
+    const all = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+    let at = 0;
+    for (const p of parts) { all.set(p, at); at += p.byteLength; }
+    return all;
+  };
+  // A cut can land inside a multi-byte character: the head drops its dangling partial character and the tail
+  // its leading continuation bytes, so neither junction shows a replacement character for the missing half.
+  const wholeHead = (b: Uint8Array) => {
+    let i = b.byteLength - 1;
+    while (i >= 0 && (b[i]! & 0xc0) === 0x80) i--;
+    if (i < 0) return b.subarray(0, 0);
+    const lead = b[i]!;
+    const need = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : lead < 0xf8 ? 4 : 1;
+    return b.byteLength - i < need ? b.subarray(0, i) : b;
+  };
+  const wholeTail = (b: Uint8Array) => {
+    let i = 0;
+    while (i < b.byteLength && (b[i]! & 0xc0) === 0x80) i++;
+    return b.subarray(i);
+  };
+  const firstBytes = (parts: Uint8Array[], n: number) => {
+    const out: Uint8Array[] = [];
+    let left = n;
+    for (const p of parts) {
+      if (left <= 0) break;
+      const s = p.subarray(0, left);
+      out.push(s);
+      left -= s.byteLength;
+    }
+    return new TextDecoder().decode(wholeHead(concat(out)));
+  };
+  try {
+    const reader = stream.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      total += value.byteLength;
+      // The tail keeps the last `half` bytes seen so far, slicing a chunk that straddles the boundary.
+      const kept = value.byteLength > half ? value.subarray(value.byteLength - half) : value;
+      tail.push(kept);
+      tailBytes += kept.byteLength;
+      while (tailBytes > half) {
+        const excess = tailBytes - half;
+        const first = tail[0]!;
+        if (first.byteLength <= excess) { tail.shift(); tailBytes -= first.byteLength; }
+        else { tail[0] = first.subarray(excess); tailBytes -= excess; }
+      }
+      if (headBytes < headKeep) {
+        const take = value.subarray(0, Math.min(value.byteLength, headKeep - headBytes));
+        head.push(take);
+        headBytes += take.byteLength;
+      }
+    }
+  } catch {
+    /* the stream failed: what was collected still describes the output */
+  }
+  if (total <= keepBytes) return new TextDecoder().decode(wholeHead(concat(head)));
+  return `${firstBytes(head, Math.max(0, keepBytes - half))}\n…[${total - keepBytes} bytes omitted; ${keepBytes} bytes kept (head and tail)]…\n${new TextDecoder().decode(wholeTail(concat(tail)))}`;
+}
+
 /**
  * host: run on this machine even when ANU_EXEC is set (git over the bind mount). Git there gets the same byte-exact
  * settings as the harness's own git calls, so both see the same index and line endings.
@@ -84,7 +167,7 @@ export async function runShell(
   const p = Bun.spawn(shellArgv(cmd, env, timeoutMs), { cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   trackPid(p.pid);
   void p.exited.then(() => untrackPid(p.pid));
-  const collect = Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  const collect = Promise.all([collectBoundedText(p.stdout), collectBoundedText(p.stderr), p.exited]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<'timeout'>((r) => (timer = setTimeout(() => r('timeout'), timeoutMs)));
   const first = await Promise.race([collect, timeout]);

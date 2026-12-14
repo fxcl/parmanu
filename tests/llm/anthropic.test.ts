@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { AnthropicClient } from '../../src/llm/anthropic';
-import { ContextOverflowError } from '../../src/llm/client';
+import { ContextOverflowError, RequestRejectedError } from '../../src/llm/client';
 import type { Message } from '../../src/llm/types';
 
 type Reply = { status?: number; headers?: Record<string, string>; body?: unknown; sse?: unknown[] };
@@ -172,6 +172,17 @@ describe('AnthropicClient', () => {
     const err = await client().chat({ messages: [{ role: 'user', content: 'x' }] }).then(() => '', (e: Error) => e.message);
     expect(err).toContain('HTTP 400');
     expect(err).not.toContain('sk-test-123');
+  });
+
+  test('a 429 naming exhausted quota is rejected at once, not retried', async () => {
+    queue.push({ status: 429, body: { error: { type: 'insufficient_quota', message: 'You exceeded your current quota' } } });
+    queue.push({ body: { content: [{ type: 'text', text: 'never' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } } });
+    const n = bodies.length;
+    const err = await client().chat({ messages: [{ role: 'user', content: 'x' }] }).then(() => new Error('no error'), (e: Error) => e);
+    expect(err).toBeInstanceOf(RequestRejectedError);
+    expect(err.message).toContain('insufficient_quota');
+    expect(bodies.length - n).toBe(1);
+    queue.shift(); // drop the unconsumed success reply
   });
 
   test('the error of a rejected request never repeats the server\'s own text, and a prompt too long is told apart', async () => {

@@ -1,5 +1,5 @@
 import { ContextOverflowError, InfraError, RequestRejectedError } from './client';
-import { classifyRejection, innermostErrorText, isContextOverflow, PAYMENT_REQUIRED } from './errors';
+import { classifyRejection, innermostErrorText, isContextOverflow, nonRetryableCode, PAYMENT_REQUIRED } from './errors';
 import { uniqueCallIds } from './toolparse';
 import { StreamError, type Delta } from './stream';
 import type { WireTrace } from './calltrace';
@@ -195,6 +195,10 @@ export class AnthropicClient implements LLM {
         if (res.status === 413 || isContextOverflow(detail, res.status)) {
           // Resending cannot make the prompt fit, so this is not retried whatever the status.
           throw new ContextOverflowError(`LLM request rejected: the context no longer fits the model's window (HTTP ${res.status})`);
+        }
+        const deadCode = nonRetryableCode(detail);
+        if (deadCode && (res.status === 408 || res.status === 429 || res.status >= 500)) {
+          throw new RequestRejectedError(`LLM request rejected: ${deadCode} (HTTP ${res.status})`, res.status, classifyRejection(detail), detail ? innermostErrorText(detail) : '');
         }
         const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
         if (!retryable) {

@@ -1,4 +1,4 @@
-import { classifyRejection, innermostErrorText, isContextOverflow, PAYMENT_REQUIRED, type RejectionKind } from './errors';
+import { classifyRejection, innermostErrorText, isContextOverflow, nonRetryableCode, PAYMENT_REQUIRED, type RejectionKind } from './errors';
 import type { Profile } from './profiles';
 import { type Delta, readStream, StreamError } from './stream';
 import type { WireTrace } from './calltrace';
@@ -231,6 +231,10 @@ export class OpenAIClient implements LLM {
           // like any other failure instead of handing the loop an empty message to act on.
           const errBody = json?.error ? JSON.stringify(json.error) : '';
           fakeKind = classifyRejection(errBody);
+          const deadCode = nonRetryableCode(errBody);
+          // A classified fake-200 (pictures, carried-over reasoning) still exhausts its retries and surfaces below as a
+          // 400 the loop can sanitize; the dead-code shortcut is only for kinds resending the same shape cannot fix.
+          if (deadCode && fakeKind === 'other') throw new RequestRejectedError(`LLM request rejected: ${deadCode} (HTTP 200)`, 200, fakeKind, innermostErrorText(errBody));
           fakeDetail = errBody ? innermostErrorText(errBody) : '';
           lastErr = json?.error ? 'HTTP 200 with an error body' : 'HTTP 200 without choices';
           continue;
@@ -240,6 +244,11 @@ export class OpenAIClient implements LLM {
         if (res.status === 413 || isContextOverflow(detail, res.status)) {
           // Resending cannot make the prompt fit, so this is not retried whatever the status.
           throw new ContextOverflowError(`LLM request rejected: the context no longer fits the model's window (HTTP ${res.status})`);
+        }
+        const deadCode = nonRetryableCode(detail);
+        if (deadCode && (res.status === 408 || res.status === 429 || res.status >= 500)) {
+          // Quota or a credential it will never accept: retrying spends the wait budget to learn the same thing.
+          throw new RequestRejectedError(`LLM request rejected: ${deadCode} (HTTP ${res.status})`, res.status, classifyRejection(detail), detail ? innermostErrorText(detail) : '');
         }
         if (this.onDelta && res.status === 400 && this.streamOptions && detail.includes('stream_options')) {
           // An older server fails the whole request over a field it does not know instead of ignoring it. Sent again at

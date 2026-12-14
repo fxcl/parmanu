@@ -31,16 +31,30 @@ export interface PromptSection {
   text: string;
 }
 
+/**
+ * ANU_PROMPT=freehand: the minimal-guidance end of the scale, for eval comparison on capable models (in the spirit
+ * of microsoft/FreeHand's ~200-word prompt, written for parmanu's tools; MIT). It drops the method/practices
+ * scaffolding small models need but keeps the authority boundary and project rules, and offers the same tools as
+ * short mode, so an eval run varies the prompt alone. Never the default: parmanu's own runs rely on the method.
+ */
+export const FREEHAND_GUIDE = `# Method
+You run in a small framework: one loop sends this conversation to you, executes the tools you call, and appends
+their results. Nothing else is decided for you. How you approach the task, and how you use your context, are yours
+to manage: keep your context focused on what the task still needs, and set aside what it no longer does. We do not
+restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving
+it your best effort. Verify your work with the project's own tests. When the task is done, call finish and say
+what was produced and where.`;
+
 /** The logical sections of a system message; callers can test and account for them before they are joined. */
-export function promptSections(rules: string, opts: { lookup?: boolean; long?: boolean; full?: boolean; subagent?: boolean } = {}): PromptSection[] {
+export function promptSections(rules: string, opts: { lookup?: boolean; long?: boolean; full?: boolean; freehand?: boolean; subagent?: boolean } = {}): PromptSection[] {
   const wd = execWorkdir();
-  const method = opts.subagent ? SUBAGENT_GUIDE : opts.full ? FULL_GUIDE : opts.long ? `${SHORT_METHOD}\n\n${LONG_GUIDE}` : SHORT_METHOD;
+  const method = opts.subagent ? SUBAGENT_GUIDE : opts.freehand ? FREEHAND_GUIDE : opts.full ? FULL_GUIDE : opts.long ? `${SHORT_METHOD}\n\n${LONG_GUIDE}` : SHORT_METHOD;
   const sections: PromptSection[] = [
     { id: 'identity', source: 'builtin', text: 'You are parmanu, an expert software engineer. You complete the user\'s task in this repository using tools, verify it, and then call finish.' },
     { id: 'authority', source: 'builtin', text: AUTHORITY },
     { id: 'method', source: 'builtin', text: method },
   ];
-  if (!opts.full && !opts.subagent) sections.push({ id: 'practices', source: 'builtin', text: PRACTICES });
+  if (!opts.full && !opts.freehand && !opts.subagent) sections.push({ id: 'practices', source: 'builtin', text: PRACTICES });
   const context = [
     wd ? `- Paths are relative to the repository root. Shell commands run there (${wd} in the shell; file tools accept either form).` : '- Paths are relative to the repository root; shell commands run there.',
     opts.full || opts.subagent ? BASELINE_NOTE : '',
@@ -53,7 +67,7 @@ export function promptSections(rules: string, opts: { lookup?: boolean; long?: b
 }
 
 /** The standing instructions, joined in their stable order. */
-export function systemPrompt(rules: string, opts: { lookup?: boolean; long?: boolean; full?: boolean; subagent?: boolean } = {}): string {
+export function systemPrompt(rules: string, opts: { lookup?: boolean; long?: boolean; full?: boolean; freehand?: boolean; subagent?: boolean } = {}): string {
   return promptSections(rules, opts).map((s) => s.text).join('\n\n');
 }
 

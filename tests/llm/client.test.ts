@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { ContextOverflowError, InfraError, OpenAIClient } from '../../src/llm/client';
+import { ContextOverflowError, InfraError, OpenAIClient, RequestRejectedError } from '../../src/llm/client';
+import { nonRetryableCode } from '../../src/llm/errors';
 import { profileFor } from '../../src/llm/profiles';
 import type { ToolSchema } from '../../src/llm/types';
 
@@ -353,6 +354,61 @@ describe('OpenAIClient context overflow', () => {
       expect(seen.length).toBe(2);
     }
 
+  });
+
+  test('nonRetryableCode reads a structured code or type and a code named in prose, and nothing else', () => {
+    expect(nonRetryableCode(JSON.stringify({ error: { code: 'insufficient_quota', message: 'x' } }))).toBe('insufficient_quota');
+    expect(nonRetryableCode(JSON.stringify({ error: { type: 'authentication_error', message: 'x' } }))).toBe('authentication_error');
+    expect(nonRetryableCode('gateway failed: billing_hard_limit_reached upstream')).toBe('billing_hard_limit_reached');
+    expect(nonRetryableCode(JSON.stringify({ error: { code: 'rate_limit_exceeded' } }))).toBeNull();
+    expect(nonRetryableCode(JSON.stringify({ error: { code: 'server_error', message: 'mentions insufficient_quota in passing' } }))).toBeNull();
+    expect(nonRetryableCode('plain server error')).toBeNull();
+  });
+
+  test('a 429 naming exhausted quota is rejected at once, not retried', async () => {
+    const seen: Seen[] = [];
+    const c = new OpenAIClient({
+      baseUrl: 'http://x/v1',
+      profile: profileFor('qwen3.5-9b'),
+      backoffMs: 1,
+      retries: 3,
+      fetchFn: fakeFetch([
+        { status: 429, body: { error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } } },
+        ok({ content: 'never' }),
+      ], seen),
+    });
+    const err = await c.chat(hi).catch((e) => e);
+    expect(err).toBeInstanceOf(RequestRejectedError);
+    expect((err as Error).message).toContain('insufficient_quota');
+    expect(seen.length).toBe(1);
+  });
+
+  test('a 200 whose error body names exhausted quota is rejected at once, not retried', async () => {
+    const seen: Seen[] = [];
+    const c = new OpenAIClient({
+      baseUrl: 'http://x/v1',
+      profile: profileFor('qwen3.5-9b'),
+      backoffMs: 1,
+      retries: 3,
+      fetchFn: fakeFetch([
+        { status: 200, body: { error: { code: 'usage_limit_reached', message: 'limit reached' } } },
+        ok({ content: 'never' }),
+      ], seen),
+    });
+    const err = await c.chat(hi).catch((e) => e);
+    expect(err).toBeInstanceOf(RequestRejectedError);
+    expect(seen.length).toBe(1);
+  });
+
+  test('a 200 whose error body names pictures under a generic type still classifies as a rejection the loop can sanitize', async () => {
+    const seen: Seen[] = [];
+    const fake = { status: 200, body: { error: { type: 'invalid_request_error', code: 'invalid_image', message: 'image input is not supported by this model' } } };
+    const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('m'), backoffMs: 1, retries: 1, fetchFn: fakeFetch([fake, fake], seen) });
+    const err: any = await c.chat(hi).catch((e) => e);
+    expect(err).toBeInstanceOf(RequestRejectedError);
+    expect(err.status).toBe(400);
+    expect(err.kind).toBe('image');
+    expect(seen.length).toBe(2);
   });
 
   test('vendor tool-call fields are kept on the call and replayed verbatim; message reasoning_details too', async () => {

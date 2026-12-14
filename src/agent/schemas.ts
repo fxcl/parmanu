@@ -15,9 +15,9 @@ const SCHEMAS = [...TOOLS.map((t) => t.schema), SET_CHECK, BASELINE, FINISH];
 const LIB_SCHEMAS = [...SCHEMAS.slice(0, TOOLS.length), lookupTool.schema, ...SCHEMAS.slice(TOOLS.length)];
 /** lookup is offered only when the run has a library index. */
 const FULL = { plain: fullSchemas(SCHEMAS), lib: fullSchemas(LIB_SCHEMAS) };
-export type PromptMode = 'short' | 'long' | 'full';
+export type PromptMode = 'short' | 'long' | 'full' | 'freehand';
 export const promptModeFromEnv = (env: Record<string, string | undefined>): PromptMode =>
-  env.ANU_PROMPT === 'full' ? 'full' : env.ANU_PROMPT === 'long' ? 'long' : 'short';
+  env.ANU_PROMPT === 'full' ? 'full' : env.ANU_PROMPT === 'long' ? 'long' : env.ANU_PROMPT === 'freehand' ? 'freehand' : 'short';
 export const modeOf = (deps: AgentDeps): PromptMode => deps.promptMode ?? promptModeFromEnv(process.env);
 const baseSchemas = (deps: AgentDeps) =>
   modeOf(deps) === 'full' ? (deps.lib ? FULL.lib : FULL.plain) : deps.lib ? LIB_SCHEMAS : SCHEMAS;

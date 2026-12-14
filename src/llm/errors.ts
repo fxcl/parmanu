@@ -3,6 +3,47 @@ const OVERFLOW =
   /context_length_exceeded|exceeded_context_size|maximum context|maximum prompt length|(context (length|size|window)|exceed)[\s\S]{0,40}(exceed|context (length|size|window))|prompt is too long|prompt too long|input token count[\s\S]*exceeds|available context size|model token limit|model'?s context size|reduce the length of the messages|too many (input )?tokens|token limit exceeded/i;
 const RATE_LIMIT = /rate limit|too many requests|throttl/i;
 
+/**
+ * Error codes retrying cannot fix: quota/billing exhausted or a credential the server will never accept.
+ * Named in the error text itself (a structured `code` or `type` field — servers split the two ways — or,
+ * when the body is not JSON, the code as a word in a gateway's prose); a bare 429/5xx without one is retried.
+ */
+export const NON_RETRYABLE_CODES = new Set([
+  'insufficient_quota',
+  'quota_exceeded',
+  'usage_limit_reached',
+  'billing_hard_limit_reached',
+  'invalid_api_key',
+  'authentication_error',
+  'permission_error',
+  'invalid_request_error',
+  'model_not_found',
+  'content_policy_violation',
+]);
+
+/** The non-retryable code a failed request named, or null. The code token is safe to show; the body around it is not quoted. */
+export function nonRetryableCode(text: string): string | null {
+  try {
+    const walk = (v: unknown, depth: number): string | null => {
+      if (depth > 6 || v === null || typeof v !== 'object') return null;
+      if (Array.isArray(v)) {
+        for (const item of v) { const hit = walk(item, depth + 1); if (hit) return hit; }
+        return null;
+      }
+      const o = v as Record<string, unknown>;
+      for (const field of [o.code, o.type]) {
+        if (typeof field === 'string' && NON_RETRYABLE_CODES.has(field)) return field;
+      }
+      for (const item of Object.values(o)) { const hit = walk(item, depth + 1); if (hit) return hit; }
+      return null;
+    };
+    return walk(JSON.parse(text), 0);
+  } catch {
+    /* not JSON: the word search below still applies */
+  }
+  return [...NON_RETRYABLE_CODES].sort((a, b) => b.length - a.length).find((c) => text.includes(c)) ?? null;
+}
+
 /** HTTP 402 is the provider's standard "payment required"; the body is not quoted, so this is the safe reason. */
 export const PAYMENT_REQUIRED = 'payment or quota is needed for this request (HTTP 402); check the provider account';
 

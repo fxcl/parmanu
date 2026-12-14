@@ -115,6 +115,9 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
 - Prompt text is assembled as logical sections (identity, authority, method, run context, rules, and optional practices
   plus chat replacement/append) before it is joined. File/tool/web/hook/subagent content is data, not authorization; the harness owns permissions and checks.
   Tool results may carry `isError`, which Anthropic serializes as `is_error` and OpenAI clients render explicitly.
+  `ANU_PROMPT=freehand` is the minimal-guidance prompt mode (same tools and authority boundary, no method/practices
+  scaffolding): an eval A/B instrument for capable models, never the default — the structured `trim_context`/editable
+  transcript ideas from FreeHand stay out until an eval run on a frontier model earns them.
 - The session record format v2 (2026-12) replaced whole-array `base` writes with `rebase`/`truncate` deltas so the
   file keeps every message and stays small. v1 files load as before (a dangling reply found on load is cut, as in any
   file); nothing writes `base` any more.
