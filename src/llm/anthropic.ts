@@ -90,6 +90,19 @@ export class AnthropicClient implements LLM {
     };
   }
 
+  /**
+   * Whether a sendable thinking block is held for any of these messages' tool calls. The blocks live only in this
+   * client's memory — never in the session message — so the loop's "is there reasoning to strip?" precondition
+   * cannot see them in the stored fields and must ask the client that holds them. Mirrors toWire's first-call
+   * lookup, the only key a reply's blocks are ever stored under.
+   */
+  hasCarriedReasoning(messages: Message[]): boolean {
+    return messages.some((m) => {
+      const id = m.toolCalls?.[0]?.id;
+      return id !== undefined && sendable(this.thinking.get(id) ?? []).length > 0;
+    });
+  }
+
   async chat(req: ChatRequest): Promise<ChatResult> {
     if (req.stripReasoning) this.thinking.clear();
     const { system, turns, thinkingIntact } = this.toWire(req.messages, req.stripReasoning);

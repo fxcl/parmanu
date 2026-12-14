@@ -86,6 +86,78 @@ describe('argument aliases', () => {
     expect(toolReplies(fake)[0]).toContain('argument "timeout_s" must be integer');
   });
 
+  test('alias and scalar coercions are ledgered by name and type, never by value', async () => {
+    const fake = new FakeLLM([call('bash', { command: 'echo ledger-secret-shape', description: 'echo test', timeout_s: '5' }), say('done')]);
+    const d = deps(fake);
+    await runAgent(d, 'run echo');
+    const recs = d.ledger.ofType('arg_coerced');
+    expect(recs).toHaveLength(1);
+    expect(recs[0]).toEqual(expect.objectContaining({ tool: 'bash' }));
+    expect(recs[0]!.adjustments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'alias', from: 'command', to: 'cmd' }),
+      expect.objectContaining({ kind: 'coerce', from: 'timeout_s', to: 'timeout_s', fromType: 'string', toType: 'number' }),
+    ]));
+    expect(JSON.stringify(recs)).not.toContain('ledger-secret-shape');
+  });
+
+  test('boolean "false" and case/whitespace variants coerce (false stays false, " TRUE " matches)', async () => {
+    const off = new FakeLLM([call('grep', { pattern: 'RETURN', path: 'math.js', ignore_case: ' FALSE ' }), say('done')]);
+    await runAgent(deps(off), 'find return');
+    expect(toolReplies(off)[0]).not.toContain('must be boolean');
+    expect(toolReplies(off)[0]).not.toContain('return a - b;');
+    const on = new FakeLLM([call('grep', { pattern: 'RETURN', path: 'math.js', ignore_case: ' TRUE ' }), say('done')]);
+    await runAgent(deps(on), 'find return');
+    expect(toolReplies(on)[0]).toContain('return a - b;');
+  });
+
+  test('a float written as a string reaches a number argument as a number', async () => {
+    const show = {
+      readOnly: true,
+      schema: { name: 'echo_number', description: 'Echo a number back with its type.', parameters: { type: 'object', properties: { value: { type: 'number' } }, required: ['value'] } },
+      async run(args: Record<string, unknown>) {
+        return `${typeof args.value}:${String(args.value)}`;
+      },
+    };
+    const fake = new FakeLLM([call('echo_number', { value: '2.5' }), say('done')]);
+    await runAgent(deps(fake, { extraTools: [show] }), 'show 2.5');
+    expect(toolReplies(fake)[0]).toBe('number:2.5');
+  });
+
+  test('a boolean string that does not parse is still rejected by name', async () => {
+    const fake = new FakeLLM([call('grep', { pattern: 'RETURN', path: 'math.js', ignore_case: 'yes' }), say('done')]);
+    await runAgent(deps(fake), 'find return');
+    expect(toolReplies(fake)[0]).toContain('argument "ignore_case" must be boolean');
+  });
+
+  test('an array argument written as a string is still rejected by name', async () => {
+    const show = {
+      readOnly: true,
+      schema: { name: 'echo_tags', description: 'Echo tags back.', parameters: { type: 'object', properties: { tags: { type: 'array', items: { type: 'string' } } }, required: ['tags'] } },
+      async run(args: Record<string, unknown>) {
+        return `tags: ${JSON.stringify(args.tags)}`;
+      },
+    };
+    const fake = new FakeLLM([call('echo_tags', { tags: 'a,b' }), say('done')]);
+    await runAgent(deps(fake, { extraTools: [show] }), 'show tags');
+    expect(toolReplies(fake)[0]).toContain('argument "tags" must be array');
+  });
+
+  test('set_check called with "command" takes the alias like bash does, and permit sees "cmd"', async () => {
+    const fake = new FakeLLM([call('set_check', { command: 'true' }), say('done')]);
+    const seen: Array<Record<string, unknown>> = [];
+    await runAgent(
+      deps(fake, {
+        permit: async (_name, args) => {
+          seen.push(args);
+          return null;
+        },
+      }),
+      'check true',
+    );
+    expect(toolReplies(fake)[0]).toContain('Check registered: `true`');
+    expect(seen[0]?.cmd).toBe('true');
+  });
+
   test('a tool that asks for "text" does not take the alias: only a schema requiring "cmd" does', async () => {
     const echo = {
       readOnly: true,

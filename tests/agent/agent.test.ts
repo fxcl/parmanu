@@ -969,6 +969,63 @@ export function mul(a, b) {
     expect(Session.load(s.deps(llm).sessionPath).state.reasoningStripped).not.toBe(true);
   });
 
+  test('a reasoning rejection with no carried-over reasoning in the session is not resend-promoted', async () => {
+    const s = setup();
+    let asks = 0;
+    const llm: LLM = {
+      async chat() {
+        asks++;
+        const base = { content: '', parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+        if (asks === 1) {
+          // No reasoningDetails and no tool-call extra: nothing in the session is there to strip.
+          return { ...base, toolCalls: [{ id: 'c1', name: 'read', args: { path: 'math.js' } }] };
+        }
+        if (asks === 2) throw new RequestRejectedError('LLM request rejected: HTTP 400', 400, 'reasoning');
+        return { ...base, toolCalls: [{ id: 'fin', name: 'finish', args: { summary: 'should not be reached' } }] };
+      },
+    };
+    const res = await runAgent(s.deps(llm), 'Fix add in math.js');
+    // Like the image path with no pictures: nothing to sanitize, so the rejection is unrecoverable.
+    expect(res.status).toBe('infra_error');
+    expect(asks).toBe(2);
+    expect(s.ledger.ofType('request_sanitized')).toHaveLength(0);
+    expect(Session.load(s.deps(llm).sessionPath).state.reasoningStripped).not.toBe(true);
+  });
+
+  test('a reasoning rejection resends stripped when the client alone holds the reasoning (the Anthropic thinking case)', async () => {
+    const s = setup();
+    const seen: ChatRequest[] = [];
+    // Anthropic keeps its thinking blocks in client memory, keyed by tool-call id, and never in the session
+    // message: no reasoningDetails, no tool-call extra. The loop must ask the client, or it misjudges this as
+    // "nothing to strip" and ends the run on a rejection a stripped resend would have cleared.
+    let held = false;
+    const llm: LLM & { hasCarriedReasoning(msgs: typeof seen[number]['messages']): boolean } = {
+      hasCarriedReasoning(msgs) {
+        return held && msgs.some((m) => m.toolCalls?.some((c) => c.id === 'c1'));
+      },
+      async chat(req) {
+        seen.push(structuredClone(req));
+        if (req.stripReasoning) held = false;
+        const base = { content: '', toolCalls: [], parseFailures: 0, usage: { prompt: 0, completion: 5 } };
+        if (seen.length === 1) {
+          held = true;
+          return { ...base, toolCalls: [{ id: 'c1', name: 'read', args: { path: 'math.js' } }] };
+        }
+        if (seen.length === 2) throw new RequestRejectedError('LLM request rejected: HTTP 400', 400, 'reasoning');
+        if (seen.length === 3) {
+          return { ...base, toolCalls: [{ id: 'c2', name: 'set_check', args: { cmd: CHECK } }, { id: 'c3', name: 'edit', args: { path: 'math.js', old: 'return a - b;', new: 'return a + b;' } }] };
+        }
+        return { ...base, toolCalls: [{ id: 'fin', name: 'finish', args: { summary: 'done' } }] };
+      },
+    };
+    const res = await runAgent(s.deps(llm), 'Fix add in math.js');
+    expect(res.status).toBe('done');
+    expect(seen).toHaveLength(4);
+    expect(seen[1]!.messages.some((m) => m.reasoningDetails !== undefined || m.toolCalls?.some((c) => c.extra))).toBe(false);
+    expect(seen[2]!.stripReasoning).toBe(true);
+    expect(s.ledger.ofType('request_sanitized')).toEqual([expect.objectContaining({ status: 400, dropped: 'reasoning' })]);
+  });
+
   test('a 400 rejection with nothing to sanitize ends the run instead of retrying in a loop', async () => {
     const s = setup();
     let asks = 0;

@@ -17,7 +17,7 @@ import { outputHeader } from './shape';
 import { testAhead, testCount, testScore } from './testcount';
 import { closeness } from './thrash';
 import { whyNote } from './why';
-import { allowed, resolveTool, schemasFor, validateArgs, withArgAliases } from './schemas';
+import { allowed, ledgerArgAdjustments, resolveTool, schemasFor, validateArgs, withArgAliasesTracked } from './schemas';
 import { BASELINE, SET_CHECK } from './tools';
 import type { CheckRun, State } from './state';
 import { diffNow, readIn } from './facts';
@@ -199,17 +199,25 @@ export async function runTool(a: State, call: ToolCall): Promise<{ out: string; 
   const permit = a.deps.permit;
   if (call.name === SET_CHECK.name || call.name === BASELINE.name) {
     const schema = schemasFor(a.deps).find((s) => s.name === call.name)!;
-    const invalid = validateArgs(schema, call.args);
+    // Same alias/coercion pre-pass as ordinary tools: `command` must reach the permission check and the
+    // check runner as `cmd`, not fail as a missing argument only on this path.
+    const tracked = withArgAliasesTracked(schema, call.args);
+    const args = tracked.args;
+    ledgerArgAdjustments(a.deps.ledger, call.name, a.turn, tracked.adjustments);
+    const invalid = validateArgs(schema, args);
     if (invalid) return { out: invalid, ok: false };
     // The checks run commands: the permission check sees them as such.
-    const no = permit ? await permit(call.name, call.args, false) : null;
+    const no = permit ? await permit(call.name, args, false) : null;
     if (no !== null) return { out: no, ok: false };
-    return call.name === SET_CHECK.name ? { out: await setCheck(a, call), ok: true } : baseline(a, call);
+    const normalized = { ...call, args };
+    return call.name === SET_CHECK.name ? { out: await setCheck(a, normalized), ok: true } : baseline(a, normalized);
   }
   const tool = resolveTool(a.deps, call.name);
   if (!tool) return { out: `Unknown tool "${call.name}". Available tools: ${schemasFor(a.deps).map((s) => s.name).join(', ')}.`, ok: false };
   const hooks = a.deps.toolHooks;
-  let args = withArgAliases(tool.schema, call.args);
+  const tracked = withArgAliasesTracked(tool.schema, call.args);
+  let args = tracked.args;
+  ledgerArgAdjustments(a.deps.ledger, call.name, a.turn, tracked.adjustments);
   if (hooks) {
     const pre = await hooks.before(call.name, args);
     if (pre.block !== undefined) return { out: pre.block, ok: false };

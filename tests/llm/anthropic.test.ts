@@ -278,4 +278,18 @@ describe('AnthropicClient', () => {
     });
     expect(bodies.at(-1).messages[1].content).toEqual([{ type: 'tool_use', id: 'tu_9', name: 'read', input: { path: 'a.ts' } }]);
   });
+
+  test('hasCarriedReasoning reports the thinking blocks held for a tool call, and none once stripped', async () => {
+    queue.push({ body: toolReply });
+    const c = client();
+    const first = await c.chat({ messages: [{ role: 'user', content: 'fix it' }], tools, thinkBudget: 2048 });
+    const turn: Message[] = [{ role: 'assistant', content: 'reading', toolCalls: first.toolCalls }];
+    // The session message carries no reasoning field; the blocks live only in this client.
+    expect(turn[0]!.reasoningDetails).toBeUndefined();
+    expect(c.hasCarriedReasoning(turn)).toBe(true);
+    expect(c.hasCarriedReasoning([{ role: 'assistant', content: '', toolCalls: [{ id: 'other', name: 'read', args: {} }] }])).toBe(false);
+    queue.push({ body: { content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: { input_tokens: 3, output_tokens: 1 } } });
+    await c.chat({ messages: [{ role: 'user', content: 'fix it' }, ...turn, { role: 'tool', toolCallId: 'tu_1', content: 'x' }], tools, stripReasoning: true });
+    expect(c.hasCarriedReasoning(turn)).toBe(false);
+  });
 });

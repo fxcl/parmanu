@@ -51,14 +51,23 @@ const ARG_ALIASES: Record<string, string[]> = { cmd: ['command'] };
  * strings, but tools disagree on coercing them (fs does, bash's timeout_s does not), so the conversion
  * happens once, here. A string that does not parse is left alone for validateArgs to reject by name.
  */
-export function withArgAliases(schema: ToolSchema, args: Record<string, unknown>): Record<string, unknown> {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+/** One alias copy or scalar coercion withArgAliases performed, by name and value type only: never the value,
+ * which may be a credential or file content the run's ledger should not carry. */
+export interface ArgAdjustment { kind: 'alias' | 'coerce'; from: string; to: string; fromType: string; toType: string }
+
+/** withArgAliases plus what it changed, so callers can ledger the adjustment (checks.ts) without re-deriving it. */
+export function withArgAliasesTracked(schema: ToolSchema, args: Record<string, unknown>): { args: Record<string, unknown>; adjustments: ArgAdjustment[] } {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return { args, adjustments: [] };
+  const adjustments: ArgAdjustment[] = [];
   const required = Array.isArray(schema.parameters.required) ? schema.parameters.required as string[] : [];
   const out = { ...args };
   for (const key of required) {
     if (!Object.hasOwn(out, key)) {
       const alias = (ARG_ALIASES[key] ?? []).find((a) => Object.hasOwn(args, a));
-      if (alias !== undefined) out[key] = args[alias];
+      if (alias !== undefined) {
+        out[key] = args[alias];
+        adjustments.push({ kind: 'alias', from: alias, to: key, fromType: typeof args[alias], toType: typeof out[key] });
+      }
     }
   }
   const properties = (schema.parameters.properties ?? {}) as Record<string, { type?: string }>;
@@ -67,14 +76,29 @@ export function withArgAliases(schema: ToolSchema, args: Record<string, unknown>
     if (!rule || typeof value !== 'string') continue;
     if (rule.type === 'boolean') {
       const t = value.trim().toLowerCase();
-      if (t === 'true' || t === 'false') out[key] = t === 'true';
+      if (t === 'true' || t === 'false') {
+        out[key] = t === 'true';
+        adjustments.push({ kind: 'coerce', from: key, to: key, fromType: 'string', toType: 'boolean' });
+      }
     } else if (rule.type === 'integer' || rule.type === 'number') {
       const t = value.trim();
       const n = Number(t);
-      if (t !== '' && Number.isFinite(n)) out[key] = n;
+      if (t !== '' && Number.isFinite(n)) {
+        out[key] = n;
+        adjustments.push({ kind: 'coerce', from: key, to: key, fromType: 'string', toType: 'number' });
+      }
     }
   }
-  return out;
+  return { args: out, adjustments };
+}
+
+export function withArgAliases(schema: ToolSchema, args: Record<string, unknown>): Record<string, unknown> {
+  return withArgAliasesTracked(schema, args).args;
+}
+
+/** Ledger one call's alias/coercion adjustments on the run ledger, so a surprising rescue is visible after the fact. */
+export function ledgerArgAdjustments(ledger: { append(t: string, data?: Record<string, unknown>): unknown }, tool: string, turn: number, adjustments: ArgAdjustment[]): void {
+  if (adjustments.length) ledger.append('arg_coerced', { tool, turn, adjustments });
 }
 
 /** The small JSON Schema subset the tool schemas use: enough to reject a bad call before it reaches a tool. */

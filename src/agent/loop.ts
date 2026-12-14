@@ -17,7 +17,7 @@ import { DONE_NUDGE, taskMessage } from './prompt';
 import { checkFiles, failingEntries } from './ratchet';
 import { closeness, describeRun } from './thrash';
 import { FINISH } from './tools';
-import { promptModeFromEnv, validateArgs } from './schemas';
+import { ledgerArgAdjustments, promptModeFromEnv, validateArgs, withArgAliasesTracked } from './schemas';
 import { costOf } from '../llm/profiles';
 import { loopFromEnv } from './looper';
 import { restartFromEnv } from './restart';
@@ -270,9 +270,12 @@ async function end(a: State, summary: string, why: 'finish' | 'idle' | 'limit' |
 }
 
 async function tryFinish(a: State, call: ToolCall): Promise<{ done: boolean; out: string }> {
-  const invalid = validateArgs(FINISH, call.args);
+  // Same alias/coercion pre-pass as ordinary tools, so finish is not validated on a different shape than it runs on.
+  const tracked = withArgAliasesTracked(FINISH, call.args);
+  ledgerArgAdjustments(a.deps.ledger, call.name, a.turn, tracked.adjustments);
+  const invalid = validateArgs(FINISH, tracked.args);
   if (invalid) return { done: false, out: invalid };
-  const summary = String(call.args.summary ?? '').trim() || 'finished';
+  const summary = String(tracked.args.summary ?? '').trim() || 'finished';
   if (a.deps.projectVerify && !a.projectRejected) {
     const p = await projectRun(a);
     if (p.code !== 0) {
@@ -373,7 +376,16 @@ async function loop(a: State): Promise<RunResult> {
           a.turn--;
           continue;
         }
-        if (e.kind === 'reasoning' && !a.reasoningStripped && !a.pendingReasoning) {
+        // Same precondition as the image path above: a rejection naming reasoning when nothing carries any has
+        // nothing to strip, so a resend would only falsely promote reasoningStripped. Fall through to the throw
+        // below. "Nothing carries any" must also ask the client: AnthropicClient holds its thinking blocks in
+        // memory, keyed by tool-call id and never in the session message, yet replays them on the next request —
+        // and the stripped resend (stripReasoning, which request.ts forwards) is what clears them there.
+        const heldByClient = (deps.llm as { hasCarriedReasoning?: (msgs: Message[]) => boolean }).hasCarriedReasoning;
+        const carriesReasoning =
+          a.session.messages.some((m) => m.reasoningDetails !== undefined || m.toolCalls?.some((c) => c.extra)) ||
+          (typeof heldByClient === 'function' && heldByClient.call(deps.llm, a.session.messages));
+        if (e.kind === 'reasoning' && !a.reasoningStripped && !a.pendingReasoning && carriesReasoning) {
           a.pendingReasoning = { status: e.status };
           a.turn--;
           continue;
