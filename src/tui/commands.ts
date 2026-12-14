@@ -25,6 +25,7 @@ import type { DialogResult, DialogSpec } from './dialog';
 import type { Tone } from './transcript';
 import { Session, takeCheckpoint } from '../agent/agent';
 import { changedFiles, git } from '../git/git';
+import { USER_AGENT } from '../llm/transport';
 import { COMMANDS, HELP, INIT_PROMPT, REVIEW_PROMPT } from './command-defs';
 
 /** What a command can touch: the runtime, the screen, and where settings live. */
@@ -59,8 +60,8 @@ export interface CommandHost {
   usage?(): { tokensIn: number; tokensOut: number; cost: number; ctxUsed?: number; window?: number };
   /** /init and /review: sends a message to the model as if the user typed it; shown is what the transcript shows. */
   submit?(text: string, shown: string): void;
-  /** /copy: puts text on the clipboard through the terminal (OSC 52 in the app). */
-  copy?(text: string): void;
+  /** /copy: a local tool when one works, otherwise the terminal (OSC 52). `osc52` is a request, not proof. */
+  copy?(text: string): 'local' | 'osc52' | void;
   /** Slash commands from extensions: tried after the built-in ones. */
   extCommands?: Map<string, { description: string; run(arg: string): Promise<void> | void }>;
   /** /hooks: one line per hook command and per extension. */
@@ -72,7 +73,7 @@ export interface CommandHost {
 /** The model ids the server offers (OpenAI GET /models), with a 5 s timeout. */
 export async function listModels(baseUrl: string, apiKey: string | undefined): Promise<string[]> {
   const r = await fetch(`${baseUrl.replace(/\/$/, '')}/models`, {
-    headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+    headers: { ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), 'user-agent': USER_AGENT },
     signal: AbortSignal.timeout(5000),
   });
   if (!r.ok) throw new Error(`GET /models: HTTP ${r.status}`);
@@ -724,8 +725,8 @@ const COMMAND_FNS: Record<string, (arg: string, h: CommandHost) => Promise<void>
       text = replies.at(-1);
     }
     if (text === undefined) return;
-    h.copy(text);
-    h.note(`Copied ${what} (${text.length} characters; if nothing pastes, the terminal does not allow clipboard writes).`);
+    const how = h.copy(text);
+    h.note(`Copied ${what} (${text.length} characters${how === 'osc52' ? '; if nothing pastes, the terminal does not allow clipboard writes' : ''}).`);
   },
   review(_a, h) {
     if (!h.submit) throw new Error('/review works in the chat.');

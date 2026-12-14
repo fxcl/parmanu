@@ -42,7 +42,9 @@ export function snapshotBaseline(root: string): string {
 const lines = (s: string) => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
 export function changedFiles(root: string, base: string): string[] {
-  const tracked = lines(git(root, ['diff', '--name-only', base]).out);
+  // --no-renames: a collapsed rename would name only the new path, so the old path would be in no
+  // checkpoint and an undo could never bring it back. Delete+add keeps both sides of a rename visible.
+  const tracked = lines(git(root, ['diff', '--name-only', '--no-renames', base]).out);
   const untracked = lines(git(root, ['ls-files', '--others', '--exclude-standard']).out);
   return [...new Set([...tracked, ...untracked].map((f) => f.replaceAll('\\', '/')))].filter((f) => !IGNORED.test(f)).sort();
 }

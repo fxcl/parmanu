@@ -42,6 +42,14 @@ describe('files', () => {
     expect(fileItems('main', files)).toEqual([]);
   });
 
+  test('names git would quote come through as the real name', () => {
+    const root = makeRepo({ 'src/main.ts': 'x' });
+    writeFileSync(join(root, '说明 文档.md'), 'z');
+    const files = listFiles(root);
+    expect(files).toContain('说明 文档.md');
+    expect(files.some((f) => f.includes('"') || f.includes('\\'))).toBe(false);
+  });
+
   test('pathItems completes names in a directory, directories with a slash', () => {
     const root = makeRepo({ 'src/main.ts': 'x', 'src/menu.ts': 'y' });
     mkdirSync(join(root, 'src', 'mods'));

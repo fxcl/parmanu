@@ -45,22 +45,37 @@ export function elapsed(ms: number): string {
 
 /**
  * One status line: a spinner, elapsed time and phase while busy; then cwd, run, context, tokens and model, two spaces apart.
- * Never wider than width: the cwd is shortened first.
+ * Never wider than width: the cwd is shortened first, and when even a minimum cwd (8) does not fit, the right side gives
+ * pieces up whole — cost, think level, mode, run id, context, tokens, in that order, the model last — instead of being
+ * cut mid-piece. The busy left side and a custom status line (`ANU_STATUS_LINE`) are kept whenever width permits.
  */
 export function renderFooter(s: FooterState, width: number, now = Date.now()): string {
   const live = s.turnTokens ? ` (${compact(s.turnTokens)} tokens)` : '';
   const left = s.busy ? `${cite(SPIN[Math.floor(now / 80) % SPIN.length]!)} ${elapsed(now - (s.startedAt ?? now))} ${s.phase ?? 'working'}${live}  ` : '';
-  const parts = [
-    s.mode,
-    s.runId,
-    s.ctxUsed !== undefined && s.window ? `ctx ${compact(s.ctxUsed)}/${compact(s.window)}` : undefined,
-    `↑${compact(s.tokensIn)} ↓${compact(s.tokensOut)}`,
-    s.model,
-    s.level ? `think ${s.level}` : undefined,
-    s.cost,
-  ].filter(Boolean);
-  const right = s.custom ?? parts.join('  ');
-  const room = width - widthOf(left) - widthOf(right) - 3;
-  const cwd = room >= 8 ? `${truncate(s.cwd, room)}  ` : '';
-  return truncate(left + (s.custom !== undefined ? muted(cwd) + right : muted(cwd + right)), width);
+  if (s.custom !== undefined) {
+    const room = width - widthOf(left) - widthOf(s.custom) - 3;
+    const cwd = room >= 8 ? `${truncate(s.cwd, room)}  ` : '';
+    return truncate(left + muted(cwd) + s.custom, width);
+  }
+  // In display order; `drop` names the keys given up, cheapest information first, model never.
+  const pieces: Array<[string, string]> = (
+    [
+      ['mode', s.mode ?? ''],
+      ['run', s.runId ?? ''],
+      ['ctx', s.ctxUsed !== undefined && s.window ? `ctx ${compact(s.ctxUsed)}/${compact(s.window)}` : ''],
+      ['tok', `↑${compact(s.tokensIn)} ↓${compact(s.tokensOut)}`],
+      ['model', s.model],
+      ['level', s.level ? `think ${s.level}` : ''],
+      ['cost', s.cost ?? ''],
+    ] as Array<[string, string]>
+  ).filter(([, t]) => t);
+  const drop = ['cost', 'level', 'mode', 'run', 'ctx', 'tok'];
+  for (let n = 0; n <= drop.length; n++) {
+    const gone = new Set(drop.slice(0, n));
+    const right = pieces.filter(([k]) => !gone.has(k)).map(([, t]) => t).join('  ');
+    const room = width - widthOf(left) - widthOf(right) - 2;
+    if (room >= 8) return truncate(left + muted(`${truncate(s.cwd, room)}  ${right}`), width);
+  }
+  // Not even the model alone leaves room for a cwd: keep the model, which says who is talking.
+  return truncate(left + muted(pieces.filter(([k]) => k === 'model').map(([, t]) => t).join('')), width);
 }

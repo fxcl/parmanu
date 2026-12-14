@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reconstructAll, WireTrace } from '../../src/llm/calltrace';
+import { reconstructAll, traceDirFor, WireTrace } from '../../src/llm/calltrace';
 
 test('two recorded round trips reconstruct byte for byte, with the shared prefix stored once', () => {
   const dir = join(mkdtempSync(join(tmpdir(), 'parmanu-trace-')), 'calltrace');
@@ -33,6 +33,14 @@ test('two recorded round trips reconstruct byte for byte, with the shared prefix
   const again = new WireTrace(dir);
   again.record({ model: 'm', messages: [m1, m2, m3, m4], temperature: 0.2 }, { choices: [{ message: { content: 'ok' } }] });
   expect(readFileSync(join(dir, 'blobs.jsonl'), 'utf8').trim().split('\n')).toHaveLength(6);
+});
+
+test('a trace lives under the user home, not inside the project', () => {
+  const home = mkdtempSync(join(tmpdir(), 'parmanu-home-'));
+  const dir = traceDirFor({ ANU_HOME: home }, '20260101T000000-abcd');
+  expect(dir).toBe(join(home, 'trace', '20260101T000000-abcd'));
+  const root = mkdtempSync(join(tmpdir(), 'parmanu-repo-'));
+  expect(dir.startsWith(root)).toBe(false);
 });
 
 test('nothing credential-shaped is ever written: only bodies and replies are recorded', () => {

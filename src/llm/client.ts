@@ -2,7 +2,7 @@ import { classifyRejection, innermostErrorText, isContextOverflow, nonRetryableC
 import type { Profile } from './profiles';
 import { type Delta, readStream, StreamError } from './stream';
 import type { WireTrace } from './calltrace';
-import { bodyText, ensureLoopbackProxyBypass, isConnectionRefused, isLoopbackUrl, networkFailure, retryAfterMs, RetryWaiter, retryWaitBudgetMs, shownUrl } from './transport';
+import { bodyText, ensureLoopbackProxyBypass, isConnectionRefused, isLoopbackUrl, networkFailure, retryAfterMs, RetryWaiter, retryWaitBudgetMs, shownUrl, USER_AGENT } from './transport';
 import { parseToolCallsFromText, uniqueCallIds } from './toolparse';
 import type { ChatRequest, ChatResult, LLM, Message, ToolCall, ToolSchema } from './types';
 
@@ -41,7 +41,7 @@ export interface ClientOptions {
   retryWaitMs?: number;
   /** Extra request headers (models.json provider headers, e.g. Azure's api-key). */
   headers?: Record<string, string>;
-  /** ANU_CALLTRACE=1: records each successful round trip's wire body and reply under the run directory. */
+  /** ANU_CALLTRACE=1: records each successful round trip's wire body and reply under the user home (never inside the project). */
   trace?: WireTrace;
 }
 
@@ -212,7 +212,7 @@ export class OpenAIClient implements LLM {
         const wire = this.onDelta ? { ...body, stream: true, ...(this.streamOptions ? { stream_options: { include_usage: true } } : {}) } : body;
         const res = await f(url, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', ...this.o.headers, ...(this.o.apiKey ? { authorization: `Bearer ${this.o.apiKey}` } : {}) },
+          headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT, ...this.o.headers, ...(this.o.apiKey ? { authorization: `Bearer ${this.o.apiKey}` } : {}) },
           body: JSON.stringify(wire),
           signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(limit)]) : AbortSignal.timeout(limit),
         });

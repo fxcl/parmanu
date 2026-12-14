@@ -110,6 +110,16 @@ describe('syncCatalog', () => {
     expect(signal).toBeInstanceOf(AbortSignal);
   });
 
+  test('the fetch identifies itself with a parmanu User-Agent', async () => {
+    let ua: string | undefined;
+    const spy = (async (_url: unknown, init?: { headers?: Record<string, string> }) => {
+      ua = init?.headers?.['user-agent'];
+      return Response.json(payload);
+    }) as unknown as typeof fetch;
+    await fetchModelsDev(spy);
+    expect(ua).toBe('parmanu');
+  });
+
   test('writes the user catalog and loadCatalog prefers it over the bundle', async () => {
     const env = { ANU_HOME: home() };
     const r = await syncCatalog(env, okFetch);

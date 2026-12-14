@@ -87,6 +87,46 @@ describe('Editor', () => {
     expect(e.text()).toContain('short\npaste');
   });
 
+  test('a chip edits whole: backspace takes it all and never leaves a broken placeholder', () => {
+    const e = new Editor();
+    const big = Array.from({ length: 12 }, (_, i) => `line ${i}`).join('\n');
+    type(e, `\x1b[200~${big}\x1b[201~`);
+    expect(e.text()).toBe('[pasted 12 lines #1]');
+    type(e, '\x7f');
+    expect(e.text()).toBe('');
+    expect(e.value()).toBe('');
+    // The chip went into the kill ring, so ctrl+y brings it back whole.
+    type(e, '\x19');
+    expect(e.text()).toBe('[pasted 12 lines #1]');
+    expect(e.value()).toBe(big);
+  });
+
+  test('delete and word keys treat a chip as one token', () => {
+    const big = Array.from({ length: 12 }, (_, i) => `line ${i}`).join('\n');
+    // a word deletion at the chip's end takes the chip, not its last characters
+    const e2 = new Editor();
+    type(e2, `ab \x1b[200~${big}\x1b[201~`);
+    type(e2, '\x17');
+    expect(e2.text()).toBe('ab ');
+    expect(e2.value()).toBe('ab ');
+    // a plain left crosses the whole chip in one press, and the chip survives what follows
+    const e = new Editor();
+    type(e, `ab \x1b[200~${big}\x1b[201~`);
+    type(e, '\x1b[D');
+    expect(e.col).toBe(3);
+    type(e, '\x7f');
+    expect(e.text()).toBe(`ab[pasted 12 lines #1]`);
+    expect(e.value()).toBe(`ab${big}`);
+    // forward delete at the chip's start removes it whole
+    const e3 = new Editor();
+    type(e3, `xy \x1b[200~${big}\x1b[201~ end`);
+    type(e3, '\x1b[H\x1b[C\x1b[C\x1b[C');
+    expect(e3.col).toBe(3);
+    type(e3, '\x1b[3~');
+    expect(e3.text()).toBe('xy  end');
+    expect(e3.value()).toBe('xy  end');
+  });
+
   test('tokenAt and replaceRange, for completion', () => {
     const e = new Editor();
     type(e, 'look at @src/ma');

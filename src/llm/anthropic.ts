@@ -3,7 +3,7 @@ import { classifyRejection, innermostErrorText, isContextOverflow, nonRetryableC
 import { uniqueCallIds } from './toolparse';
 import { StreamError, type Delta } from './stream';
 import type { WireTrace } from './calltrace';
-import { bodyText, ensureLoopbackProxyBypass, isConnectionRefused, isLoopbackUrl, retryAfterMs, RetryWaiter, retryWaitBudgetMs } from './transport';
+import { bodyText, ensureLoopbackProxyBypass, isConnectionRefused, isLoopbackUrl, retryAfterMs, RetryWaiter, retryWaitBudgetMs, USER_AGENT } from './transport';
 import type { ChatRequest, ChatResult, LLM, Message, ToolCall } from './types';
 
 export interface AnthropicOptions {
@@ -20,7 +20,7 @@ export interface AnthropicOptions {
   /** Ceiling on total waiting between this request's retries; ANU_RETRY_WAIT_MS when unset. */
   retryWaitMs?: number;
   fetchFn?: typeof fetch;
-  /** ANU_CALLTRACE=1: records each successful round trip's wire body and reply under the run directory. */
+  /** ANU_CALLTRACE=1: records each successful round trip's wire body and reply under the user home (never inside the project). */
   trace?: WireTrace;
 }
 
@@ -178,6 +178,7 @@ export class AnthropicClient implements LLM {
           headers: {
             'content-type': 'application/json',
             'anthropic-version': '2023-06-01',
+            'user-agent': USER_AGENT,
             ...this.o.headers,
             ...(this.o.apiKey ? { 'x-api-key': this.o.apiKey } : {}),
           },

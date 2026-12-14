@@ -22,6 +22,13 @@ const ok = (message: unknown) => ({
 const READ: ToolSchema = { name: 'read', description: 'read a file', parameters: { type: 'object', properties: { path: { type: 'string' } } } };
 
 describe('OpenAIClient', () => {
+  test('requests carry a parmanu User-Agent (some gateways reject unknown UAs)', async () => {
+    const seen: Seen[] = [];
+    const c = new OpenAIClient({ baseUrl: 'http://x/v1', profile: profileFor('m'), fetchFn: fakeFetch([ok({ content: 'x' })], seen) });
+    await c.chat({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(seen[0]!.headers['user-agent']).toBe('parmanu');
+  });
+
   test('parses native tool calls and sends tools', async () => {
     const seen: Seen[] = [];
     const c = new OpenAIClient({

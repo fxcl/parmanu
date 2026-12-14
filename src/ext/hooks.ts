@@ -116,12 +116,19 @@ export interface HookOutcome {
 }
 
 /**
+ * A block reason goes back to the model as the tool's result, so a hook that prints half a megabyte of it
+ * would spend that much context. Clipped here; `context` is not — that is text the model is meant to read.
+ */
+const BLOCK_LIMIT = 1000;
+const clipBlock = (s: string): string => (s.length > BLOCK_LIMIT ? `${s.slice(0, BLOCK_LIMIT)}…` : s);
+
+/**
  * Claude Code's protocol: exit 0 is success and stdout may be JSON; exit 2 blocks with stderr as the reason; any other
  * exit is an error that does not block. Plain stdout is context for UserPromptSubmit and SessionStart only.
  */
 export function interpret(ev: HookEvent, r: HookRun, source: string): HookOutcome {
   if (r.timedOut) return { note: `A ${ev} hook from ${source} timed out` };
-  if (r.code === 2) return { block: r.stderr.trim() || `blocked by a ${ev} hook` };
+  if (r.code === 2) return { block: clipBlock(r.stderr.trim()) || `blocked by a ${ev} hook` };
   if (r.code !== 0) return { note: `A ${ev} hook from ${source} failed (exit ${r.code ?? 'none'}): ${r.stderr.trim().split('\n')[0]}`.trim() };
   const out = r.stdout.trim();
   let j: Record<string, unknown> | null = null;
@@ -136,10 +143,10 @@ export function interpret(ev: HookEvent, r: HookRun, source: string): HookOutcom
   const o: HookOutcome = {};
   const spec = (j.hookSpecificOutput ?? {}) as Record<string, unknown>;
   const reason = typeof j.reason === 'string' ? j.reason : '';
-  if (j.decision === 'block') o.block = reason || `blocked by a ${ev} hook`;
+  if (j.decision === 'block') o.block = clipBlock(reason) || `blocked by a ${ev} hook`;
   if (spec.permissionDecision === 'deny') {
     const why = typeof spec.permissionDecisionReason === 'string' ? spec.permissionDecisionReason : '';
-    o.block = why || reason || `denied by a ${ev} hook`;
+    o.block = clipBlock(why || reason) || `denied by a ${ev} hook`;
   }
   if (spec.updatedInput && typeof spec.updatedInput === 'object') o.updatedInput = spec.updatedInput as Record<string, unknown>;
   if (typeof spec.additionalContext === 'string' && spec.additionalContext.trim()) o.context = spec.additionalContext.trim();

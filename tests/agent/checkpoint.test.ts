@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { atCheckpoint, filesProblem, restoreCheckpoint, takeCheckpoint, writeFiles } from '../../src/agent/checkpoint';
+import { atCheckpoint, filesProblem, MAX_CHECKPOINT_BYTES, restoreCheckpoint, takeCheckpoint, writeFiles } from '../../src/agent/checkpoint';
 import { revertFiles, snapshotBaseline } from '../../src/git/git';
 import { execPrefix, runShell, shellArgv } from '../../src/tools/shell';
 import { makeRepo } from '../helpers/repo';
@@ -35,6 +35,30 @@ describe('checkpoint', () => {
     expect(readdirSync(root)).toContain('name.txt');
     expect(readdirSync(root)).not.toContain('Name.txt');
     expect(readFileSync(join(root, 'name.txt'), 'utf8')).toBe('new\n');
+  });
+
+  test('a file over the snapshot limit is named, not stored, and an undo never removes it', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n' });
+    const base = snapshotBaseline(root);
+    const big = join(root, 'big.bin');
+    writeFileSync(big, Buffer.alloc(MAX_CHECKPOINT_BYTES + 1, 0x61));
+    const cp = takeCheckpoint(root, base);
+    expect(cp.skipped).toEqual(['big.bin']);
+    expect(cp.files['big.bin']).toBeUndefined();
+    expect(cp.binary?.['big.bin']).toBeUndefined();
+
+    // Changed after the checkpoint: an undo cannot put it back and must leave it alone.
+    writeFileSync(big, Buffer.alloc(MAX_CHECKPOINT_BYTES + 2, 0x62));
+    expect(restoreCheckpoint(root, base, cp)).toBeNull();
+    expect(existsSync(big)).toBe(true);
+    expect(readFileSync(big).length).toBe(MAX_CHECKPOINT_BYTES + 2);
+  });
+
+  test('a checkpoint whose skipped list is malformed is damaged', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n' });
+    const base = snapshotBaseline(root);
+    expect(restoreCheckpoint(root, base, { files: {}, diff: '', skipped: [5 as unknown as string] })).toBe('the checkpoint is damaged');
+    expect(restoreCheckpoint(root, base, { files: {}, diff: '', skipped: 'big.bin' as unknown as string[] })).toBe('the checkpoint is damaged');
   });
 
   test('a file that is not UTF-8 is kept as its bytes and comes back byte for byte; old checkpoints still restore', () => {

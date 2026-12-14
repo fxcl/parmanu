@@ -28,6 +28,8 @@ Plain `-p` is the agent run it has always been. Any of these flags runs the mess
 parentheses stay. Nobody can answer a permission question in `-p`, so a tool that would ask is refused: allow it with
 `--allowedTools` or `--permission-mode`.
 
+A prompt that starts with a slash is treated as the chat treats it, where it can be: a skill (`/skill:name`) or a prompt template expands into its message, and `/init` and `/review` become their built-in prompts. A command that changes the session or the screen (`/compact`, `/rewind`, `/model`, …) is refused with an error instead of being sent to the model as literal text, so it comes back as an error result (exit 2). Anything else that starts with a slash is sent as written, and a leading space (`" /init"`) always sends the text literally.
+
 Text printed to a terminal (`--output-format text`, notes on stderr) is cleaned of escape sequences, so nothing the
 model, a tool or a server wrote can move the cursor, clear the screen or set the clipboard. A pipe or a file gets the
 text exactly as it was written.

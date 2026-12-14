@@ -9,8 +9,18 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { settingsHome, type Env } from '../config/settings';
 
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
+
+/**
+ * Where a run's trace lives: under the user's home, never inside the project. A trace holds the full system
+ * prompt and the context compaction removed, so a model with bash or read access could otherwise read back
+ * exactly what the harness took away (or another run's prompt).
+ */
+export function traceDirFor(env: Env, runId: string): string {
+  return join(settingsHome(env), 'trace', runId);
+}
 
 export interface TraceRecord {
   ts: number;
@@ -27,7 +37,8 @@ export class WireTrace {
   private last: string[] = [];
 
   constructor(readonly dir: string) {
-    mkdirSync(dir, { recursive: true });
+    // 0700: a trace holds full prompts, so other local users should not even list its run ids.
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     const blobs = join(dir, 'blobs.jsonl');
     if (existsSync(blobs)) {
       for (const line of readFileSync(blobs, 'utf8').split('\n')) {

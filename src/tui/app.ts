@@ -8,6 +8,7 @@ import type { McpManager } from '../mcp/manager';
 import { expandInput, resourceCommands } from './slash';
 import { COMMANDS } from './command-defs';
 import { type CommandHost, runCommand, scopedModels } from './commands';
+import { copyToClipboard, osc52 } from './clipboard';
 import { levelBorder } from './levels';
 import { commonPrefix, fileIndexFor, FileIndex, fileItems, type Item, pathItems, slashItems } from './complete';
 import { clean } from './clean';
@@ -223,7 +224,7 @@ export class App {
       hooksInfo: o.hooksInfo,
       usage: () => ({ ...this.stats }),
       submit: (text, shown) => void this.runtime.prompt(text, shown),
-      copy: (text) => this.term.write(`\x1b]52;c;${Buffer.from(text, 'utf8').toString('base64')}\x07`),
+      copy: (text) => this.copyText(text),
       ...(o.mcp ? { mcp: o.mcp } : {}),
     };
     this.bindings = loadKeybindings(o.env);
@@ -554,12 +555,18 @@ export class App {
     return false;
   }
 
-  /** Ctrl+X: the last answer to the clipboard through the terminal (OSC 52), so it works over ssh too. */
+  /** Ctrl+X: the last answer to the clipboard — a local tool when one works, the terminal (OSC 52) otherwise. */
   private copy(): void {
     const text = this.transcript.answer();
     if (!text) return this.transcript.note('Nothing to copy yet.', 'yellow');
-    this.term.write(`\x1b]52;c;${Buffer.from(text, 'utf8').toString('base64')}\x07`);
-    this.transcript.note('Copied the last answer (if nothing pastes, the terminal does not allow clipboard writes).');
+    this.transcript.note(this.copyText(text) === 'local' ? 'Copied the last answer.' : 'Copied the last answer (if nothing pastes, the terminal does not allow clipboard writes).');
+  }
+
+  /** Text to the clipboard through a local tool when one works, the terminal (OSC 52) otherwise. */
+  private copyText(text: string): 'local' | 'osc52' {
+    const how = copyToClipboard(text);
+    if (how === 'osc52') this.term.write(osc52(text));
+    return how;
   }
 
   /** Ctrl+F: a line of the conversation as the screen shows it; picking one scrolls it into view. */

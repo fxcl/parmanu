@@ -141,28 +141,56 @@ export class AcpAsker implements Asker {
   }
 }
 
+/** An HTTP header name as RFC 9110 defines a field name: the token charset, nothing else. */
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
 /** ACP session MCP servers (`{name, command, args, env}` or `{name, url, headers}`) as parmanu configs. */
 export function acpMcpServers(raw: unknown): McpServerConfig[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) throw new AcpError(-32602, 'mcpServers must be an array');
-  const pairs = (v: unknown): Record<string, string> => {
+  if (raw.length > 64) throw new AcpError(-32602, 'mcpServers may hold at most 64 servers');
+  // These values reach fetch headers and child environments, so they are validated here rather than trusted:
+  // a CR or LF in a header value injects headers, a URL's user info carries credentials past every check.
+  const pairs = (v: unknown, what: string): Record<string, string> => {
     const out: Record<string, string> = {};
-    if (Array.isArray(v)) for (const e of v as Array<Record<string, unknown>>) if (typeof e?.name === 'string' && typeof e?.value === 'string') out[e.name] = e.value;
-    else if (v && typeof v === 'object') for (const [k, val] of Object.entries(v as unknown as Record<string, unknown>)) if (typeof val === 'string') out[k] = val;
+    // Braced on purpose: an unbraced dangling else would bind to the inner name check, and the object
+    // form would silently drop every entry (that is exactly what it used to do).
+    if (Array.isArray(v)) {
+      for (const e of v as Array<Record<string, unknown>>) if (typeof e?.name === 'string' && typeof e?.value === 'string') out[e.name] = e.value;
+    } else if (v && typeof v === 'object') {
+      for (const [k, val] of Object.entries(v as unknown as Record<string, unknown>)) if (typeof val === 'string') out[k] = val;
+    }
+    for (const [k, val] of Object.entries(out)) {
+      if (val.includes('\0')) throw new AcpError(-32602, `MCP server ${what} "${k}" must not contain NUL`);
+      if (what === 'header') {
+        if (!HEADER_NAME.test(k)) throw new AcpError(-32602, `MCP server header name "${k}" is not a valid header name`);
+        if (/[\r\n]/.test(val)) throw new AcpError(-32602, `MCP server header "${k}" must not contain CR or LF`);
+      }
+    }
     return out;
   };
   return raw.map((s) => {
     const o = (s ?? {}) as Record<string, unknown>;
     const name = typeof o.name === 'string' ? o.name : '';
-    if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new AcpError(-32602, `MCP server name "${name}" may only use letters, digits, _ and -.`);
-    if (typeof o.url === 'string' && o.url) return { name, type: 'http', url: o.url, headers: pairs(o.headers), source: 'acp session' } as McpServerConfig;
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(name)) throw new AcpError(-32602, `MCP server name "${name}" may only use letters, digits, _ . - and must not start with one.`);
+    if (typeof o.url === 'string' && o.url) {
+      let u: URL;
+      try {
+        u = new URL(o.url);
+      } catch {
+        throw new AcpError(-32602, `MCP server "${name}" has an invalid url`);
+      }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new AcpError(-32602, `MCP server "${name}" url must be http or https`);
+      if (u.username || u.password || u.hash) throw new AcpError(-32602, `MCP server "${name}" url must not carry credentials or a fragment`);
+      return { name, type: 'http', url: o.url, headers: pairs(o.headers, 'header'), source: 'acp session' } as McpServerConfig;
+    }
     if (typeof o.command !== 'string' || !o.command) throw new AcpError(-32602, `MCP server "${name}" needs a command or a url.`);
     return {
       name,
       type: 'stdio',
       command: o.command,
       args: Array.isArray(o.args) ? o.args.filter((a): a is string => typeof a === 'string') : [],
-      env: pairs(o.env),
+      env: pairs(o.env, 'env var'),
       source: 'acp session',
     } as McpServerConfig;
   });
@@ -195,6 +223,12 @@ export async function runAcp(o: AcpOptions): Promise<number> {
 
   const reply = (id: unknown, result: unknown) => send({ jsonrpc: '2.0', id, result });
   const replyError = (id: unknown, code: number, message: string) => send({ jsonrpc: '2.0', id, error: { code, message } });
+  // An unexpected error's message may quote a provider or MCP value, and such values can carry secrets;
+  // the protocol answer stays fixed wording and the detail goes to stderr, which stays on this machine.
+  const internalError = (id: unknown, e: unknown) => {
+    o.err(`acp: ${e instanceof Error ? e.message : String(e)}`);
+    replyError(id, -32603, 'parmanu could not complete the request.');
+  };
 
   const update = (sess: AcpSession, u: Frame) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sess.id, update: u } });
 
@@ -368,7 +402,7 @@ export async function runAcp(o: AcpOptions): Promise<number> {
             const res = await sess.runtime.prompt(textIn);
             reply(id, { stopReason: stopReason(sess, res?.status) });
           } catch (e) {
-            replyError(id, -32603, e instanceof Error ? e.message : String(e));
+            internalError(id, e);
           }
         })().finally(() => pending.delete(p));
         pending.add(p);
@@ -398,7 +432,7 @@ export async function runAcp(o: AcpOptions): Promise<number> {
         continue;
       }
       if (e instanceof AcpError) replyError(id, e.code, e.message);
-      else replyError(id, -32603, e instanceof Error ? e.message : String(e));
+      else internalError(id, e);
     }
   }
 

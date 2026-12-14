@@ -76,8 +76,10 @@ export function walkFiles(root: string, cap = 10_000): string[] {
 }
 
 function defaultListFiles(root: string): string[] {
-  const r = spawnSync('git', ['-c', 'core.fsmonitor=false', 'ls-files', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 });
-  if (r.status === 0) return r.stdout.split('\n').filter(Boolean);
+  // -z: without it git quotes names with specials (quote marks, backslashes, newlines) and the quoted
+  // form would be completed and opened as a literal path that does not exist.
+  const r = spawnSync('git', ['-c', 'core.fsmonitor=false', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 });
+  if (r.status === 0) return r.stdout.split('\0').filter(Boolean);
   return walkFiles(root);
 }
 

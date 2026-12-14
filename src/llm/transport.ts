@@ -14,6 +14,13 @@ export function shownUrl(baseUrl: string): string {
 }
 
 /**
+ * Sent as User-Agent on model calls, model listing and catalog sync: some gateways reject requests whose UA
+ * they do not recognise, and paths that say different UAs are a common way to trip them (the model path
+ * worked while the catalog path did not).
+ */
+export const USER_AGENT = 'parmanu';
+
+/**
  * A network failure in words. Bun reports a refused connection as a plain Error, so the name alone tells the reader
  * nothing; on this machine a refusal means that no model server was started at that address.
  */

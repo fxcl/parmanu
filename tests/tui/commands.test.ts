@@ -581,7 +581,7 @@ describe('/copy, /diff all and /review', () => {
 
   test('/copy copies the last reply, N back, and a picked code block', async () => {
     const copied: string[] = [];
-    const a = host({ copy: (t) => copied.push(t) });
+    const a = host({ copy: (t) => { copied.push(t); } });
     sessionWithReplies(a.root);
     await runCommand('/copy', a.h);
     expect(copied).toEqual(['second reply\n```js\nconst b = 2;\n```\nbetween\n```py\nprint(3)\n```']);
@@ -593,7 +593,7 @@ describe('/copy, /diff all and /review', () => {
     await runCommand('/copy x', a.h);
     expect(a.notes.at(-1)).toContain('Usage: /copy [N|code]');
 
-    const b = host({ copy: (t) => copied.push(t) }, { choice: '2) print(3)', text: '' });
+    const b = host({ copy: (t) => { copied.push(t); } }, { choice: '2) print(3)', text: '' });
     sessionWithReplies(b.root);
     await runCommand('/copy code', b.h);
     expect(copied.at(-1)).toBe('print(3)');

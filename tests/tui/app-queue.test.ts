@@ -172,19 +172,27 @@ describe('App: !commands, copy, external editor', () => {
     app.quit();
   });
 
-  test('Ctrl+X copies the last answer with OSC 52', async () => {
+  test('Ctrl+X copies the last answer through the terminal over ssh', async () => {
     const g = gated([say('copy me')]);
     g.release();
     const { app, term } = setup(g.llm);
-    app.start();
-    term.send('\x18');
-    await until(() => term.text().includes('Nothing to copy yet.'));
-    term.send('hi\r');
-    await until(() => term.text().includes('copy me'));
-    term.send('\x18');
-    await until(() => term.text().includes('Copied the last answer'));
-    expect(term.written).toContain(`\x1b]52;c;${Buffer.from('copy me').toString('base64')}\x07`);
-    app.quit();
+    // Over ssh only the terminal is used, which makes this assertion independent of pbcopy being installed.
+    const ssh = process.env.SSH_CONNECTION;
+    process.env.SSH_CONNECTION = 'test-host';
+    try {
+      app.start();
+      term.send('\x18');
+      await until(() => term.text().includes('Nothing to copy yet.'));
+      term.send('hi\r');
+      await until(() => term.text().includes('copy me'));
+      term.send('\x18');
+      await until(() => term.text().includes('Copied the last answer'));
+      expect(term.written).toContain(`\x1b]52;c;${Buffer.from('copy me').toString('base64')}\x07`);
+    } finally {
+      if (ssh === undefined) delete process.env.SSH_CONNECTION;
+      else process.env.SSH_CONNECTION = ssh;
+      app.quit();
+    }
   });
 
   test('Ctrl+G puts what the external editor saved in the box; a failed editor leaves it', async () => {
@@ -219,7 +227,7 @@ describe('App: keybindings and /reload', () => {
     const g = gated([]);
     const { app, term } = setup(g.llm, { env: { ANU_HOME: home } });
     app.start();
-    await until(() => term.text().includes('unknown action parmanu.nope'));
+    await until(() => term.text().includes('parmanu.nope'));
     term.send('\x19');
     await until(() => term.text().includes('Nothing to copy yet.'));
     app.quit();

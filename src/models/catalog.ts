@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { settingsHome } from '../config/settings';
+import { USER_AGENT } from '../llm/transport';
 import bundledText from './catalog.json' with { type: 'text' };
 import type { ModelDef } from './registry';
 
@@ -173,7 +174,7 @@ export async function fetchModelsDev(fetchFn: typeof fetch = fetch): Promise<unk
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 30_000);
   try {
-    const res = await fetchFn(MODELS_DEV_URL, { signal: ctl.signal });
+    const res = await fetchFn(MODELS_DEV_URL, { signal: ctl.signal, headers: { 'user-agent': USER_AGENT } });
     if (!res.ok) throw new Error(`models.dev answered HTTP ${res.status}`);
     return await res.json();
   } finally {

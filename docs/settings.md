@@ -144,7 +144,7 @@ The chat has a `browser` tool: open a page, read its text and numbered links, bu
 |---|---|
 | `ANU_QUIET_STARTUP` | `1` hides the receipt banner when the chat opens |
 | `ANU_BELL` | `0` keeps the bell silent when a turn that ran for 30 seconds or more ends |
-| `ANU_CALLTRACE` | `1` records every model request and reply verbatim (content-hashed, deduplicated) under the session's `calltrace/` directory for offline debugging; headers and keys are never recorded. Off unless set |
+| `ANU_CALLTRACE` | `1` records every model request and reply verbatim (content-hashed, deduplicated) under `~/.anu/trace/<run>/` for offline debugging; headers and keys are never recorded. Kept outside the project so the model cannot read back the context compaction removed. Off unless set |
 | `NO_COLOR` | any value turns colours off |
 | `COLORTERM` | `truecolor` or `24bit` draws the parmanu colours exactly; otherwise parmanu uses the nearest of 256 colours (Windows Terminal and VS Code are detected on their own) |
 | `ANU_THEME` | `light` (the default), `dark`, or the name of a theme file (see Themes) |
@@ -162,7 +162,7 @@ Type while the agent works and press **Enter** to steer it: the message is shown
 
 `!command` runs a command in the project, shows its output, and sends the output with your next message. `!!command` only shows it.
 
-**Ctrl+G** opens the message in `$VISUAL` or `$EDITOR` (Notepad on Windows, vi elsewhere when neither is set); what you save comes back into the box. **Ctrl+X** copies the last answer through the terminal (OSC 52); a terminal that does not allow clipboard writes ignores it.
+**Ctrl+G** opens the message in `$VISUAL` or `$EDITOR` (Notepad on Windows, vi elsewhere when neither is set); what you save comes back into the box. **Ctrl+X** copies the last answer to the clipboard: a local tool (`pbcopy`, `wl-copy` or `xclip`) when one works, otherwise the terminal (OSC 52, which some terminals refuse); over ssh only the terminal is used.
 
 **Ctrl+F** finds a line of the conversation: type to narrow the lines, Enter scrolls to the one picked. In inline mode
 (`ANU_TUI=inline`) the conversation lives in the terminal's own scrollback, so use the terminal's search instead.

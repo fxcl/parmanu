@@ -13,17 +13,42 @@ export interface Checkpoint {
   /** Files that are not UTF-8 text (images, executables), as base64: read as text they would not come back byte for byte. */
   binary?: Record<string, string>;
   diff: string;
+  /**
+   * Files left out because they are larger than MAX_CHECKPOINT_BYTES. They are named so an undo does not take
+   * them for files made after the checkpoint and remove them; the checkpoint cannot put their content back.
+   */
+  skipped?: string[];
 }
 
-/** Each of these files as a checkpoint keeps it: its text, null when it does not exist, base64 when it is not text. */
-export function fileStates(root: string, paths: string[]): Pick<Checkpoint, 'files' | 'binary'> {
+/**
+ * Left out of checkpoints: media, data and archives are rarely what a turn edits, and copying them into every
+ * snapshot costs seconds and hundreds of megabytes. Unlike a text file, one this size would come back through
+ * the JSON checkpoint far larger than it is now.
+ */
+export const MAX_CHECKPOINT_BYTES = 1024 * 1024;
+
+/** [file, bytes] as a checkpoint keeps it: text, null when it does not exist, base64 when it is not text. */
+function states(
+  root: string,
+  paths: string[],
+  capture?: { skipped: string[] },
+): Pick<Checkpoint, 'files' | 'binary'> {
   const files: Record<string, string | null> = {};
   let binary: Record<string, string> | undefined;
   for (const f of paths) {
     const abs = join(root, f);
     // Gone, or a directory where the file was (git names it when a tracked file is deleted that way).
-    if (!existsSync(abs) || statSync(abs).isDirectory()) {
+    if (!existsSync(abs)) {
       files[f] = null;
+      continue;
+    }
+    const st = statSync(abs);
+    if (st.isDirectory()) {
+      files[f] = null;
+      continue;
+    }
+    if (capture && st.size > MAX_CHECKPOINT_BYTES) {
+      capture.skipped.push(f);
       continue;
     }
     const bytes = readFileSync(abs);
@@ -33,16 +58,30 @@ export function fileStates(root: string, paths: string[]): Pick<Checkpoint, 'fil
   return binary ? { files, binary } : { files };
 }
 
+/** Each of these files as it is now: used to plan a restore, so nothing is left out here. */
+export function fileStates(root: string, paths: string[]): Pick<Checkpoint, 'files' | 'binary'> {
+  return states(root, paths);
+}
+
+/** What a checkpoint keeps, with the oversized files named rather than stored. */
+type Captured = Pick<Checkpoint, 'files' | 'binary' | 'skipped'>;
+
+function captureStates(root: string, paths: string[]): Captured {
+  const skipped: string[] = [];
+  const out = states(root, paths, { skipped });
+  return skipped.length ? { ...out, skipped } : out;
+}
+
 export function takeCheckpoint(root: string, base: string): Checkpoint {
-  return { ...fileStates(root, changedFiles(root, base)), diff: git(root, ['diff', base]).out };
+  return { ...captureStates(root, changedFiles(root, base)), diff: git(root, ['diff', base]).out };
 }
 
 /**
  * The file contents a checkpoint keeps, captured at one instant and without the diff: what the tree held
  * when the capture ran. The diff text is derived from the base commit and can be produced afterwards.
  */
-export function captureContents(root: string, base: string): Pick<Checkpoint, 'files' | 'binary'> {
-  return fileStates(root, changedFiles(root, base));
+export function captureContents(root: string, base: string): Captured {
+  return captureStates(root, changedFiles(root, base));
 }
 
 /** Every file the checkpoint has and how: the text files, and the binary ones as base64. */
@@ -135,7 +174,8 @@ export function damagedCheckpoint(cp: Checkpoint): boolean {
     cp === null ||
     !map(cp.files) ||
     !Object.entries(cp.files).every(([f, v]) => !CONTROL.test(f) && version(v)) ||
-    (cp.binary !== undefined && (!map(cp.binary) || !Object.entries(cp.binary).every(([f, v]) => !CONTROL.test(f) && typeof v === 'string')))
+    (cp.binary !== undefined && (!map(cp.binary) || !Object.entries(cp.binary).every(([f, v]) => !CONTROL.test(f) && typeof v === 'string'))) ||
+    (cp.skipped !== undefined && (!Array.isArray(cp.skipped) || !cp.skipped.every((f) => typeof f === 'string' && !CONTROL.test(f))))
   );
 }
 
@@ -325,8 +365,14 @@ export function writeFiles(root: string, files: Writes): string | null {
 /** The files that go back to the base: those the checkpoint has as deleted, and those made after it. */
 function removals(root: string, base: string, cp: Checkpoint): string[] {
   const binary = cp.binary ?? {};
-  const gone = Object.keys(cp.files).filter((f) => cp.files[f] === null);
-  return [...gone, ...changedFiles(root, base).filter((f) => !Object.hasOwn(cp.files, f) && !Object.hasOwn(binary, f))];
+  // A skipped file is not "new": the checkpoint never stored it, so removing it would destroy content no
+  // undo could put back.
+  const skipped = new Set(cp.skipped ?? []);
+  const gone = Object.keys(cp.files).filter((f) => cp.files[f] === null && !skipped.has(f));
+  return [
+    ...gone,
+    ...changedFiles(root, base).filter((f) => !Object.hasOwn(cp.files, f) && !Object.hasOwn(binary, f) && !skipped.has(f)),
+  ];
 }
 
 /**

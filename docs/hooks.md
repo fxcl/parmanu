@@ -58,7 +58,7 @@ A Stop hook can send the agent back at most 3 times in a row. After that parmanu
 
 - Exit 0: success. If stdout is JSON, parmanu reads it (below). Plain stdout is context for `UserPromptSubmit` and
   `SessionStart` and is ignored for the other events.
-- Exit 2: block. stderr is the reason.
+- Exit 2: block. stderr is the reason, clipped to 1000 characters before it is sent back to the model.
 - Any other exit: an error. parmanu shows a note and carries on.
 
 The JSON fields parmanu reads:

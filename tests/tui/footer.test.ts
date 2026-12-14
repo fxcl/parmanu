@@ -35,9 +35,31 @@ describe('footer', () => {
     expect(stripAnsi(renderFooter(BASE, 100))).not.toContain('·');
   });
 
-  test('narrow: the cwd goes first and the line never overflows', () => {
+  test('narrow: the cwd is cut first, then pieces are given up whole, and the line never overflows', () => {
     for (const w of [20, 40, 60]) expect(width(renderFooter({ ...BASE, busy: true, startedAt: 0 }, w, 1000))).toBeLessThanOrEqual(w);
-    expect(stripAnsi(renderFooter(BASE, 56))).toStartWith('D:/work/pro…  run-1');
-    expect(stripAnsi(renderFooter(BASE, 50))).toStartWith('run-1  ');
+    // at 56 the cwd is shortened and the whole right side fits
+    expect(stripAnsi(renderFooter(BASE, 56))).toStartWith('D:/work/proj…  run-1');
+    // at 34 the run id and context are gone, but tokens and model are whole
+    const at34 = stripAnsi(renderFooter(BASE, 34));
+    expect(at34).toBe('D:/work/pr…  ↑40k ↓950  qwen3.5-9b');
+    // narrower still: the model is the piece kept to the end
+    const at14 = stripAnsi(renderFooter(BASE, 14));
+    expect(at14).toBe('qwen3.5-9b');
+  });
+
+  test('a cost line is the first piece given up', () => {
+    const withCost = { ...BASE, cost: '$0.42' };
+    expect(stripAnsi(renderFooter(withCost, 100))).toContain('$0.42');
+    expect(stripAnsi(renderFooter(withCost, 56))).not.toContain('$0.42');
+    expect(stripAnsi(renderFooter(withCost, 56))).toContain('run-1');
+  });
+
+  test('a custom status line is never given up', () => {
+    const custom = { ...BASE, custom: 'MY STATUS' };
+    for (const w of [12, 20, 40, 100]) {
+      const line = stripAnsi(renderFooter(custom, w));
+      expect(line).toContain('MY STATUS');
+      expect(width(line)).toBeLessThanOrEqual(w);
+    }
   });
 });

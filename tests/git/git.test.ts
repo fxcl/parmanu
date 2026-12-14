@@ -27,6 +27,15 @@ test('a dirty tree at baseline is not counted as a change', () => {
   expect(changedFiles(root, base)).toEqual(['a.txt']);
 });
 
+test('a staged rename is a delete plus an add, so undo can bring the old name back', () => {
+  const root = makeRepo({ 'Foo.txt': 'content\n' });
+  const base = snapshotBaseline(root);
+  // The model renames through git (git mv or rename + add): rename detection must not collapse the pair.
+  const mv = Bun.spawnSync(['git', 'mv', 'Foo.txt', 'bar.txt'], { cwd: root });
+  expect(mv.exitCode).toBe(0);
+  expect(changedFiles(root, base).sort()).toEqual(['Foo.txt', 'bar.txt']);
+});
+
 test('fileAtRef returns the baseline content or null', () => {
   const root = makeRepo({ 'a.txt': 'orig\n' });
   const base = snapshotBaseline(root);

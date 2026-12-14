@@ -5,10 +5,11 @@ import { join } from 'node:path';
 import { DEFAULT_ENV } from '../../src/config/settings';
 import { type OutputFormat, runPrint, wireEvent } from '../../src/headless/print';
 import type { LLM } from '../../src/llm/types';
-import { FakeLLM, say } from '../helpers/fake-llm';
+import { FakeLLM, lastUser, say } from '../helpers/fake-llm';
+import { INIT_PROMPT } from '../../src/tui/command-defs';
 import { fixtureFiles, makeRepo } from '../helpers/repo';
 
-async function run(format: OutputFormat, partial = false, llm: () => LLM = () => new FakeLLM([say('the answer')])) {
+async function run(format: OutputFormat, partial = false, llm: () => LLM = () => new FakeLLM([say('the answer')]), prompt = 'what is it?') {
   const root = makeRepo(fixtureFiles('js-add'));
   const home = mkdtempSync(join(tmpdir(), 'parmanu-print-'));
   const env = { ...DEFAULT_ENV, ANU_CTX: '32768', ANU_LIBINDEX: '0', ANU_HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude') };
@@ -16,7 +17,7 @@ async function run(format: OutputFormat, partial = false, llm: () => LLM = () =>
   let err = '';
   const code = await runPrint({
     setup: { root, env, model: 'fake-model', baseUrl: 'http://127.0.0.1:9/v1', apiKey: undefined, includeGlobal: false, wallMs: 60_000, makeLLM: llm },
-    prompt: 'what is it?',
+    prompt,
     format,
     partial,
     out: (s) => {
@@ -105,6 +106,29 @@ describe('runPrint', () => {
   test('the text answer goes out as the model wrote it, escapes included: a pipe or a file is read by a program; a terminal is cleaned by the CLI', async () => {
     const llm = () => new FakeLLM([say('before\x1b[2J\x1b]52;c;aGk=\x07\x1b[31mafter')]);
     expect((await run('text', false, llm)).out).toBe('before\x1b[2J\x1b]52;c;aGk=\x07\x1b[31mafter\n');
+  });
+
+  test('a session command is refused before the model is asked', async () => {
+    const fake = new FakeLLM([say('the answer')]);
+    const r = await run('json', false, () => fake, '/compact');
+    const res = JSON.parse(r.out.trim().split('\n').at(-1)!);
+    expect(r.code).toBe(2);
+    expect(res.is_error).toBe(true);
+    expect(res.result).toContain('/compact');
+    expect(res.result).toContain('chat UI');
+    expect(fake.requests.length).toBe(0);
+  });
+
+  test('/init reaches the model as its built-in prompt; a leading space stays literal', async () => {
+    const fake = new FakeLLM([say('the answer'), say('the answer')]);
+    const init = await run('json', false, () => fake, '/init');
+    expect(init.code).toBe(0);
+    expect(lastUser(fake.requests.at(-1)!)).toContain(INIT_PROMPT);
+    const literal = await run('text', false, () => fake, ' /init');
+    expect(literal.code).toBe(0);
+    const sent = lastUser(fake.requests.at(-1)!);
+    expect(sent).toContain('/init');
+    expect(sent).not.toContain('Look through this repository');
   });
 
   test('wireEvent renames t to type', () => {

@@ -54,6 +54,7 @@ describe('AnthropicClient', () => {
     const b = bodies.at(-1);
     expect(heads.at(-1)!.get('x-api-key')).toBe('sk-test-123');
     expect(heads.at(-1)!.get('anthropic-version')).toBe('2023-06-01');
+    expect(heads.at(-1)!.get('user-agent')).toBe('parmanu');
     expect(b.model).toBe('claude-test');
     expect(b.system).toEqual([{ type: 'text', text: 'you are parmanu', cache_control: { type: 'ephemeral' } }]);
     expect(b.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: 'fix it', cache_control: { type: 'ephemeral' } }] }]);

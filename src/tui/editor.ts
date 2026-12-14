@@ -70,7 +70,18 @@ export class Editor {
     this.lines[this.row] = s;
   }
 
+  /** [start, end) of every chip on the line: an edit may take a chip whole, never a piece of one. */
+  private chips(line: string): Array<[number, number]> {
+    const spans: Array<[number, number]> = [];
+    for (const m of line.matchAll(CHIP)) spans.push([m.index!, m.index! + m[0].length]);
+    return spans;
+  }
+
   insert(s: string): void {
+    // Typing into the middle of a chip would break its placeholder, and value() could no longer expand
+    // it: the cursor moves to the chip's end instead.
+    const inside = this.chips(this.line).find(([st, e]) => this.col > st && this.col < e);
+    if (inside) this.col = inside[1];
     const parts = s.split('\n');
     const before = this.line.slice(0, this.col);
     const after = this.line.slice(this.col);
@@ -89,8 +100,36 @@ export class Editor {
     this.insert('\n');
   }
 
+  /** One cursor step left, over a chip whole: the cursor never rests inside a chip. */
+  private stepLeft(): number {
+    const chip = this.chips(this.line).find(([st, e]) => this.col > st && this.col <= e);
+    if (chip) return chip[0];
+    return prevIdx(this.line, this.col);
+  }
+
+  private stepRight(): number {
+    const chip = this.chips(this.line).find(([st, e]) => this.col >= st && this.col < e);
+    if (chip) return chip[1];
+    return nextIdx(this.line, this.col);
+  }
+
+  /** After the row or its text changed, a column that would sit inside a chip moves to its end. */
+  private snapCol(): void {
+    const chip = this.chips(this.line).find(([st, e]) => this.col > st && this.col < e);
+    if (chip) this.col = chip[1];
+  }
+
   private backspace(): void {
     if (this.col > 0) {
+      // A backspace at a chip's end takes the whole chip: a half one would not match value()'s
+      // placeholder any more, and the pasted text would be silently lost.
+      const chip = this.chips(this.line).find(([, e]) => e === this.col);
+      if (chip) {
+        this.kill = this.line.slice(chip[0], chip[1]);
+        this.line = this.line.slice(0, chip[0]) + this.line.slice(chip[1]);
+        this.col = chip[0];
+        return;
+      }
       const p = prevIdx(this.line, this.col);
       this.line = this.line.slice(0, p) + this.line.slice(this.col);
       this.col = p;
@@ -103,6 +142,12 @@ export class Editor {
   }
 
   private del(): void {
+    const chip = this.chips(this.line).find(([st]) => st === this.col);
+    if (chip) {
+      this.kill = this.line.slice(chip[0], chip[1]);
+      this.line = this.line.slice(0, chip[0]) + this.line.slice(chip[1]);
+      return;
+    }
     if (this.col < this.line.length) {
       this.line = this.line.slice(0, this.col) + this.line.slice(nextIdx(this.line, this.col));
     } else if (this.row < this.lines.length - 1) {
@@ -110,8 +155,10 @@ export class Editor {
     }
   }
 
-  /** Where the word before the cursor starts. */
+  /** Where the word before the cursor starts; a chip counts as one word. */
   private wordLeft(): number {
+    const chip = this.chips(this.line).find(([st, e]) => this.col > st && this.col <= e);
+    if (chip) return chip[0];
     let i = this.col;
     while (i > 0 && !isWordChar(this.line[i - 1])) i--;
     while (i > 0 && isWordChar(this.line[i - 1])) i--;
@@ -119,6 +166,8 @@ export class Editor {
   }
 
   private wordRight(): number {
+    const chip = this.chips(this.line).find(([st, e]) => this.col >= st && this.col < e);
+    if (chip) return chip[1];
     let i = this.col;
     while (i < this.line.length && !isWordChar(this.line[i])) i++;
     while (i < this.line.length && isWordChar(this.line[i])) i++;
@@ -184,7 +233,7 @@ export class Editor {
         return 'changed';
       case 'left':
         if (k.ctrl || k.alt) this.col = this.wordLeft();
-        else if (this.col > 0) this.col = prevIdx(this.line, this.col);
+        else if (this.col > 0) this.col = this.stepLeft();
         else if (this.row > 0) {
           this.row--;
           this.col = this.line.length;
@@ -192,7 +241,7 @@ export class Editor {
         return 'changed';
       case 'right':
         if (k.ctrl || k.alt) this.col = this.wordRight();
-        else if (this.col < this.line.length) this.col = nextIdx(this.line, this.col);
+        else if (this.col < this.line.length) this.col = this.stepRight();
         else if (this.row < this.lines.length - 1) {
           this.row++;
           this.col = 0;
@@ -203,6 +252,7 @@ export class Editor {
         if (this.row > 0) {
           this.row--;
           this.col = Math.min(this.col, this.line.length);
+          this.snapCol();
           return 'changed';
         }
         return this.historyUp() ? 'changed' : 'none';
@@ -211,6 +261,7 @@ export class Editor {
         if (this.row < this.lines.length - 1) {
           this.row++;
           this.col = Math.min(this.col, this.line.length);
+          this.snapCol();
           return 'changed';
         }
         return this.historyDown() ? 'changed' : 'none';

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_ENV, applySettings, readSettings, setSetting } from '../../src/config/settings';
@@ -49,5 +49,13 @@ describe('settings', () => {
     setSetting(p, 'env.ANU_PROMPT', 'long');
     expect(readSettings(p)).toEqual({ model: 'm', env: { ANU_PROMPT: 'long' } });
     expect(() => setSetting(p, 'colour', 'x')).toThrow(/unknown setting/);
+  });
+
+  test('setSetting goes through a temp file and leaves none behind', () => {
+    const p = join(tmp(), 'settings.json');
+    setSetting(p, 'model', 'm');
+    setSetting(p, 'model', 'n');
+    expect(existsSync(`${p}.${process.pid}.tmp`)).toBe(false);
+    expect(readSettings(p).model).toBe('n');
   });
 });

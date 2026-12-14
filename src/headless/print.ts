@@ -2,6 +2,7 @@ import { HeadlessAsker } from '../ask/asker';
 import type { ChatEvent } from '../runtime/chat-api';
 import { buildSession, type SessionSetup } from '../session/build';
 import { VERSION } from '../version';
+import { slashPrompt } from './slash';
 
 export type OutputFormat = 'text' | 'json' | 'stream-json';
 
@@ -70,7 +71,9 @@ export async function runPrint(o: PrintOptions): Promise<number> {
         version: VERSION,
       });
     }
-    res = await runtime.prompt(o.prompt);
+    const slash = slashPrompt(o.prompt, session.resources);
+    if ('error' in slash) error = slash.error;
+    else res = await runtime.prompt(slash.text);
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   } finally {

@@ -42,7 +42,7 @@ around the project and write an `AGENTS.md`.
   space. Estimates use the same request budget as the agent; the server's last count is shown separately.
 - `/cost` shows the tokens in and out of this session, and the cost when the model has a price.
 - `/diff [path]` lists the files the last message changed, with added and removed lines per file (a path limits it to that file or directory); `/diff all` shows the whole session's changes since it began as one patch. A mistyped command name offers the closest command and puts the typed text back in the input box to fix; a leading space (`" /help"`) sends the text to the model literally instead of running it as a command.
-- `/copy [N|code]` copies a reply to the clipboard through the terminal (OSC 52): the last reply by default, the reply N back with a number, or a code block from the last reply with `code` (picked from a list when there are several, like Ctrl+X for the last answer).
+- `/copy [N|code]` copies a reply to the clipboard: a local tool (`pbcopy`, `wl-copy` or `xclip`) when one works, otherwise the terminal (OSC 52, which some terminals refuse). The last reply by default, the reply N back with a number, or a code block from the last reply with `code` (picked from a list when there are several, like Ctrl+X for the last answer). Over ssh only the terminal is used.
 - `/review` asks the model, read-only, to review the uncommitted changes (`git diff` and `git diff --staged`). As a built-in it shadows a prompt template of the same name.
 - `/doctor` checks the install: the version, git, bash, the settings files, the model server (and whether it lists
   the model), the MCP servers and the context files.

@@ -28,6 +28,15 @@ describe('hook protocol', () => {
     expect(interpret('PreToolUse', upd, 's')).toEqual({ updatedInput: { path: 'b.js' }, context: 'hi' });
   });
 
+  test('a block reason is clipped before it reaches the model; context is not', () => {
+    const huge = 'x'.repeat(50_000);
+    const r = interpret('Stop', ok(JSON.stringify({ decision: 'block', reason: huge })), 's');
+    expect(r.block!.length).toBe(1001);
+    expect(r.block!.endsWith('…')).toBe(true);
+    const ctx = interpret('UserPromptSubmit', { code: 0, stdout: huge, stderr: '', timedOut: false }, 's');
+    expect(ctx.context!.length).toBe(50_000);
+  });
+
   test('plain stdout is context only for UserPromptSubmit and SessionStart', () => {
     expect(interpret('UserPromptSubmit', ok('today is Monday\n'), 's')).toEqual({ context: 'today is Monday' });
     expect(interpret('PostToolUse', ok('chatter'), 's')).toEqual({});

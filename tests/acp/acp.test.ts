@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AcpAsker, acpMcpServers, runAcp, toolKind } from '../../src/acp/acp';
@@ -80,6 +80,35 @@ async function waitFor(frames: Frame[], pred: (f: Frame) => boolean, what: strin
 
 const rpc = (id: number, method: string, params?: unknown) => ({ jsonrpc: '2.0', id, method, params });
 
+describe('acpMcpServers', () => {
+  const one = (server: Frame) => acpMcpServers([server]);
+
+  test('accepts a clean stdio server and a dotted name', () => {
+    const [s] = one({ name: 'docs.lookup', command: 'npx', args: ['-y', 'x'], env: { TOKEN: 't' } });
+    expect(s).toMatchObject({ name: 'docs.lookup', type: 'stdio', env: { TOKEN: 't' } });
+    const [h] = one({ name: 'web', url: 'https://mcp.example/sse', headers: [{ name: 'authorization', value: 'Bearer t' }] });
+    expect(h).toMatchObject({ name: 'web', type: 'http', headers: { authorization: 'Bearer t' } });
+  });
+
+  test('rejects a CR or LF in a header value and a non-token header name', () => {
+    expect(() => one({ name: 'web', url: 'https://x/', headers: { 'x-a': 'v\r\nX-Evil: 1' } })).toThrow(/CR or LF/);
+    expect(() => one({ name: 'web', url: 'https://x/', headers: { 'bad name': 'v' } })).toThrow(/valid header name/);
+    expect(() => one({ name: 's', command: 'c', env: { A: 'a\0b' } })).toThrow(/NUL/);
+  });
+
+  test('rejects urls with credentials, a fragment, or a non-http scheme', () => {
+    expect(() => one({ name: 'web', url: 'https://user:pass@x/' })).toThrow(/credentials/);
+    expect(() => one({ name: 'web', url: 'https://x/#frag' })).toThrow(/credentials/);
+    expect(() => one({ name: 'web', url: 'file:///etc/passwd' })).toThrow(/http or https/);
+    expect(() => one({ name: 'web', url: 'not a url' })).toThrow(/invalid url/);
+  });
+
+  test('rejects more than 64 servers', () => {
+    const many = Array.from({ length: 65 }, (_, i) => ({ name: `s${i}`, command: 'c' }));
+    expect(() => acpMcpServers(many)).toThrow(/64/);
+  });
+});
+
 describe('acp', () => {
   test('initialize, session/new, prompt streams text and ends the turn; load replays without executing', async () => {
     const fake = new FakeLLM([say('hello from acp')]);
@@ -127,6 +156,20 @@ describe('acp', () => {
     expect((await waitFor(h.frames, (f) => f.id === 2, 'method error')).error.code).toBe(-32601);
     h.lines.send(rpc(3, 'session/prompt', { sessionId: 'nope', prompt: [{ type: 'text', text: 'hi' }] }));
     expect((await waitFor(h.frames, (f) => f.id === 3, 'session error')).error.code).toBe(-32602);
+    h.lines.close();
+    await h.done;
+  }, 60_000);
+
+  test('an unexpected error reaches the client as fixed wording, the detail kept off the protocol', async () => {
+    const h = setup(new FakeLLM([])) as any;
+    h.lines.send(rpc(1, 'initialize', { protocolVersion: 1 }));
+    await waitFor(h.frames, (f) => f.id === 1, 'initialize');
+    // A run directory whose session file is a directory makes the load's read fail in a way no
+    // AcpError describes: the client must get fixed wording, not the raw file-system error.
+    mkdirSync(join(h.root, '.anu', 'runs', '20260101T000000-abcd', 'session.jsonl'), { recursive: true });
+    h.lines.send(rpc(2, 'session/load', { sessionId: '20260101T000000-abcd', cwd: h.root }));
+    const r = await waitFor(h.frames, (f) => f.id === 2, 'load error');
+    expect(r.error).toEqual({ code: -32603, message: 'parmanu could not complete the request.' });
     h.lines.close();
     await h.done;
   }, 60_000);

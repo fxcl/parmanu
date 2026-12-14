@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { writeFileAtomic } from '../util';
 
 export type Env = Record<string, string | undefined>;
 
@@ -80,6 +81,8 @@ export function setSetting(path: string, key: string, value: string): Settings {
   else if (/^env\.[A-Z][A-Z0-9_]*$/.test(key)) s.env = { ...s.env, [key.slice(4)]: value };
   else throw new Error(`unknown setting ${key}: use model, baseUrl or env.<NAME>`);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(s, null, 2)}\n`);
+  // Through a temp file (writeFileAtomic): settings is read by every command, so a crash mid-write would
+  // leave a half JSON that breaks them all until it is fixed by hand.
+  writeFileAtomic(path, `${JSON.stringify(s, null, 2)}\n`);
   return s;
 }

@@ -24,6 +24,7 @@ import type { RunResult } from '../run/types';
 import { Ledger, newRunId } from '../ledger/ledger';
 import { AbortableLLM } from '../llm/abortable';
 import { AnthropicClient } from '../llm/anthropic';
+import { traceDirFor } from '../llm/calltrace';
 import { OpenAIClient } from '../llm/client';
 import { type Profile, withEnvTemperature } from '../llm/profiles';
 import { keyFor, LevelLLM, listLocal, loadRegistry, makeClient, profileForModel, resolveModel, thinkingFor, unloadLocal, type Level, type ModelDef, type Registry } from '../models';
@@ -573,7 +574,7 @@ export class ChatRuntime implements ChatRuntimeApi {
     const profile = withEnvTemperature(profileForModel(r.model), o.env);
     const inner = o.makeLLM
       ? o.makeLLM(profile, baseUrl, apiKey)
-      : makeClient({ ...r.provider, baseUrl }, r.model, apiKey ?? null, profile, o.env, join(this.runDir(), 'calltrace'));
+      : makeClient({ ...r.provider, baseUrl }, r.model, apiKey ?? null, profile, o.env, traceDirFor(this.o.env, this.runId));
     if (inner instanceof OpenAIClient || inner instanceof AnthropicClient) inner.onDelta = (d) => this.emit({ t: 'delta', ...d });
     const llm = new AbortableLLM(new LevelLLM(inner, () => this.level));
     const ledger = new Ledger(join(this.runDir(), 'ledger.jsonl'));
@@ -822,7 +823,7 @@ export class ChatRuntime implements ChatRuntimeApi {
     const baseUrl = local ? o.baseUrl : r.provider.baseUrl;
     const apiKey = local ? o.apiKey : (keyFor(o.env, this.reg(), r.providerName) ?? undefined);
     const profile = withEnvTemperature(profileForModel(r.model), o.env);
-    const inner = o.makeLLM ? o.makeLLM(profile, baseUrl, apiKey) : makeClient({ ...r.provider, baseUrl }, r.model, apiKey ?? null, profile, o.env, join(this.runDir(), 'calltrace'));
+    const inner = o.makeLLM ? o.makeLLM(profile, baseUrl, apiKey) : makeClient({ ...r.provider, baseUrl }, r.model, apiKey ?? null, profile, o.env, traceDirFor(this.o.env, this.runId));
     const llm = new AbortableLLM(new LevelLLM(inner, () => this.level));
     return { llm, profile, think: thinkingFor(o.env, this.level, r.model), ...(r.model.contextWindow ? { window: r.model.contextWindow } : {}) };
   }
