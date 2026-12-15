@@ -32,6 +32,20 @@ test('one row per config and split with rate, CI, false claims, wall and tokens'
   expect(md.indexOf('| parmanu |')).toBeLessThan(md.indexOf('| aider |'));
 });
 
+test('diagnostic totals include only runs with available ledger metrics', () => {
+  const md = buildReport([
+    r({ llmReplies: 3, emptyReplyRetries: 1, compactions: 2, argAliases: 1, argCoercions: 4 }),
+    r({ exercise: 'python/b' }),
+  ]);
+  expect(md).toContain('- Diagnostics (parmanu, dev; known runs only): main LLM replies 3 (1/2 runs); empty-reply retries 1 (1/2 runs); successful compactions 2 (1/2 runs); argument aliases 1 (1/2 runs); argument coercions 4 (1/2 runs).');
+});
+
+test('diagnostics stay n/a for legacy result rows', () => {
+  const legacy = buildReport([r({})]);
+  expect(legacy).toContain('- Diagnostics (parmanu, dev; known runs only): main LLM replies n/a; empty-reply retries n/a; successful compactions n/a; argument aliases n/a; argument coercions n/a.');
+  expect(legacy).not.toContain('main LLM replies 0');
+});
+
 test('pairs parmanu with each other config', () => {
   expect(buildReport(RESULTS)).toContain('- parmanu vs aider: 3 paired exercises, parmanu only 1, aider only 0, McNemar p = 1.00');
 });

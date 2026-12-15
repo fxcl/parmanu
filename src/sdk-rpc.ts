@@ -14,6 +14,8 @@ export interface RpcRunResult {
   asks: number;
   assumptions: number;
   summary: string;
+  /** The provider's rejection detail, for display to the person, not reuse as model instructions. */
+  detail?: string;
 }
 
 /** Two ends of a line protocol: what RpcClient writes to and reads from. */

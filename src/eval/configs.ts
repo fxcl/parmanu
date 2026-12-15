@@ -40,6 +40,12 @@ export interface AgentOutcome {
   asks: number | null;
   falseClaimsCaught: number | null;
   parseFailures: number | null;
+  /** Ledger event counts. null means there was no complete event stream to count. */
+  llmReplies: number | null;
+  emptyReplyRetries: number | null;
+  compactions: number | null;
+  argAliases: number | null;
+  argCoercions: number | null;
 }
 
 const ANU_CLI = resolve(import.meta.dir, '..', 'cli.ts');
@@ -262,10 +268,68 @@ export function agentCommand(run: AgentRun): AgentCommand {
   }
 }
 
-export function readOutcome(config: Config, stdout: string, code: number | null): AgentOutcome {
-  if (!isParmanu(config)) {
-    return { claimed: null, promptTokens: null, completionTokens: null, asks: null, falseClaimsCaught: null, parseFailures: null };
+function diagnosticsFromLedger(source: string) {
+  if (!source.trim()) return null;
+  const records: Record<string, unknown>[] = [];
+  let aliases = 0;
+  let coercions = 0;
+  for (const raw of source.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    try {
+      const r = JSON.parse(line) as Record<string, unknown>;
+      if (typeof r.t !== 'string') return null;
+      records.push(r);
+      if (r.t === 'arg_coerced') {
+        if (!Array.isArray(r.adjustments)) return null;
+        for (const adjustment of r.adjustments) {
+          if (!adjustment || typeof adjustment !== 'object') return null;
+          const kind = (adjustment as { kind?: unknown }).kind;
+          if (kind === 'alias') aliases++;
+          else if (kind === 'coerce') coercions++;
+          else return null;
+        }
+      }
+    } catch {
+      return null;
+    }
   }
+  const hasMainLoopEvidence = records.some((r) => r.t === 'run_start' && r.mode === 'agent') || records.some((r) => r.t === 'llm');
+  if (!records.length || !hasMainLoopEvidence || !records.some((r) => r.t === 'run_start') || !records.some((r) => r.t === 'final')) return null;
+  return {
+    llmReplies: records.filter((r) => r.t === 'llm').length,
+    emptyReplyRetries: records.filter((r) => r.t === 'empty_reply_retry').length,
+    compactions: records.filter((r) => r.t === 'compact').length,
+    argAliases: aliases,
+    argCoercions: coercions,
+  };
+}
+
+function isAgentLedger(source: string): boolean {
+  for (const raw of source.split('\n')) {
+    try {
+      const r = JSON.parse(raw) as Record<string, unknown>;
+      if (r.t === 'llm' || r.t === 'empty_reply_retry' || r.t === 'arg_coerced' || r.t === 'compact' || r.t === 'compact_start') return true;
+    } catch {
+      // A damaged row does not make token totals trustworthy, but a later diagnostic event still identifies this as a ledger stream.
+    }
+  }
+  return false;
+}
+
+export function readOutcome(config: Config, stdout: string, code: number | null, ledger?: string): AgentOutcome {
+  const unknownDiagnostics = {
+    llmReplies: null,
+    emptyReplyRetries: null,
+    compactions: null,
+    argAliases: null,
+    argCoercions: null,
+  };
+  if (!isParmanu(config)) {
+    return { claimed: null, promptTokens: null, completionTokens: null, asks: null, falseClaimsCaught: null, parseFailures: null, ...unknownDiagnostics };
+  }
+  const agentLedger = ledger !== undefined || isAgentLedger(stdout);
+  const diagnostics = (ledger === undefined ? null : diagnosticsFromLedger(ledger)) ?? diagnosticsFromLedger(stdout) ?? unknownDiagnostics;
   let prompt = 0;
   let completion = 0;
   let parse = 0;
@@ -288,10 +352,11 @@ export function readOutcome(config: Config, stdout: string, code: number | null)
   }
   return {
     claimed: code === 0,
-    promptTokens: prompt,
-    completionTokens: completion,
+    promptTokens: agentLedger ? null : prompt,
+    completionTokens: agentLedger ? null : completion,
     asks: final ? Number(final.asks ?? 0) : null,
     falseClaimsCaught: final ? Number(final.falseClaims ?? 0) : null,
     parseFailures: parse,
+    ...diagnostics,
   };
 }

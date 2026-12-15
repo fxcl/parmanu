@@ -21,6 +21,11 @@ function row(config: string, split: string, g: EvalResult[]): string {
   return `| ${config} | ${split} | ${g.length} | ${solved} | ${pct(k / g.length)} (${pct(ci.lo)}–${pct(ci.hi)}) | ${falseClaims} | ${wall} | ${tokens} |`;
 }
 
+function diagnostic(label: string, results: EvalResult[], key: 'llmReplies' | 'emptyReplyRetries' | 'compactions' | 'argAliases' | 'argCoercions'): string {
+  const known = results.map((r) => r[key]).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+  return `${label} ${known.length ? `${known.reduce((sum, value) => sum + value, 0)} (${known.length}/${results.length} runs)` : 'n/a'}`;
+}
+
 export function buildReport(results: EvalResult[]): string {
   const lines: string[] = ['# Aider polyglot results', ''];
   const models = [...new Set(results.map((r) => r.model))].sort();
@@ -44,6 +49,20 @@ export function buildReport(results: EvalResult[]): string {
       const b = pairs.filter((r) => parmanu.get(r.exercise) === true && !r.passed).length;
       const c = pairs.filter((r) => parmanu.get(r.exercise) === false && r.passed).length;
       lines.push(`- parmanu vs ${other}: ${pairs.length} paired exercises, parmanu only ${b}, ${other} only ${c}, McNemar p = ${mcnemarExact(b, c).toPrecision(3)}`);
+    }
+    lines.push('');
+    for (const config of ['parmanu', 'parmanu-loose', 'parmanu-agent'] as const) {
+      for (const split of ['dev', 'heldout'] as const) {
+        const diagnosticRuns = rs.filter((r) => r.config === config && r.split === split);
+        if (!diagnosticRuns.length) continue;
+        lines.push(`- Diagnostics (${config}, ${split}; known runs only): ${[
+          diagnostic('main LLM replies', diagnosticRuns, 'llmReplies'),
+          diagnostic('empty-reply retries', diagnosticRuns, 'emptyReplyRetries'),
+          diagnostic('successful compactions', diagnosticRuns, 'compactions'),
+          diagnostic('argument aliases', diagnosticRuns, 'argAliases'),
+          diagnostic('argument coercions', diagnosticRuns, 'argCoercions'),
+        ].join('; ')}.`);
+      }
     }
     lines.push('');
   }

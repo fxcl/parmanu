@@ -1,10 +1,11 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atCheckpoint, filesProblem, MAX_CHECKPOINT_BYTES, restoreCheckpoint, takeCheckpoint, writeFiles } from '../../src/agent/checkpoint';
 import { revertFiles, snapshotBaseline } from '../../src/git/git';
 import { execPrefix, runShell, shellArgv } from '../../src/tools/shell';
+import * as util from '../../src/util';
 import { makeRepo } from '../helpers/repo';
 
 describe('checkpoint', () => {
@@ -207,6 +208,25 @@ describe('checkpoint', () => {
     }
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a0\n');
     expect(existsSync(join(root, 'ro', 'b.txt'))).toBe(false);
+  });
+
+  test('a replacement failure rolls back files already committed and removes prepared files', () => {
+    const root = makeRepo({ 'a.txt': 'a0\n', 'b.txt': 'b0\n' });
+    const replace = util.replaceFile;
+    let replacements = 0;
+    const fault = spyOn(util, 'replaceFile').mockImplementation((tmp, target) => {
+      if (++replacements === 2) throw new Error('simulated replacement failure');
+      replace(tmp, target);
+    });
+    try {
+      expect(writeFiles(root, { 'a.txt': 'a1\n', 'b.txt': 'b1\n' })).toContain('simulated replacement failure');
+    } finally {
+      fault.mockRestore();
+    }
+    expect(replacements).toBe(2);
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a0\n');
+    expect(readFileSync(join(root, 'b.txt'), 'utf8')).toBe('b0\n');
+    expect(readdirSync(root).some((name) => name.startsWith('.parmanu-restore-'))).toBe(false);
   });
 
   test('a refused write plan creates no files or directories and truncates nothing', () => {

@@ -25,6 +25,12 @@ export interface EvalResult {
   asks: number | null;
   falseClaimsCaught: number | null;
   parseFailures: number | null;
+  /** Ledger diagnostics are absent in older result files and null when no complete event stream was captured. */
+  llmReplies?: number | null;
+  emptyReplyRetries?: number | null;
+  compactions?: number | null;
+  argAliases?: number | null;
+  argCoercions?: number | null;
   testTail: string;
   /** The agent stopped Docker or deleted the scoring image during its run; both were restored before scoring. Its own test runs failed meanwhile. */
   imageLost?: boolean;

@@ -1,7 +1,8 @@
 import { isUtf8 } from 'node:buffer';
-import { chmodSync, closeSync, constants, existsSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { changedFiles, git, revertFiles } from '../git/git';
+import { replaceFile } from '../util';
 
 /**
  * A green checkpoint: the content of every changed file at the moment the check passed. M0 showed the 27B often
@@ -280,16 +281,6 @@ function restoreSnapshot(root: string, f: string, snap: Snapshot): void {
   } else {
     writeFileSync(abs, snap.data);
     chmodSync(abs, snap.mode);
-  }
-}
-
-/** Replaces a target with a prepared temporary file; Windows needs the old file removed before rename. */
-function replaceFile(tmp: string, target: string): void {
-  try {
-    renameSync(tmp, target);
-  } catch {
-    rmSync(target, { force: true });
-    renameSync(tmp, target);
   }
 }
 

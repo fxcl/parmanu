@@ -1,4 +1,48 @@
-import { renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, lstatSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+
+interface ReplaceFileOps {
+  isFile(path: string): boolean;
+  rename(from: string, to: string): void;
+  remove(path: string): void;
+}
+
+const replaceOps: ReplaceFileOps = {
+  isFile: (path) => existsSync(path) && lstatSync(path).isFile(),
+  rename: renameSync,
+  remove: (path) => rmSync(path, { force: true }),
+};
+
+/** Replaces a prepared sibling file, preserving the old target if a Windows replacement fails. */
+export function replaceFile(tmp: string, target: string, platform = process.platform, ops = replaceOps): void {
+  try {
+    ops.rename(tmp, target);
+    return;
+  } catch (firstError) {
+    const code = (firstError as NodeJS.ErrnoException).code;
+    if (platform !== 'win32' || !['EEXIST', 'EPERM', 'EACCES'].includes(code ?? '') || !ops.isFile(target)) throw firstError;
+  }
+
+  const backup = `${target}.${process.pid}.${randomUUID()}.bak`;
+  ops.rename(target, backup);
+  try {
+    ops.rename(tmp, target);
+  } catch (replaceError) {
+    try {
+      ops.rename(backup, target);
+    } catch (restoreError) {
+      throw new Error(`replacement failed and the old file could not be restored; backup remains at ${backup}`, {
+        cause: new AggregateError([replaceError, restoreError]),
+      });
+    }
+    throw replaceError;
+  }
+  try {
+    ops.remove(backup);
+  } catch {
+    // The new file is in place; a leftover backup is safer than turning a successful replacement into a failure.
+  }
+}
 
 export function toStrArr(v: unknown): string[] {
   if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim());
@@ -12,16 +56,18 @@ export function toStrArr(v: unknown): string[] {
  */
 export function writeFileAtomic(path: string, content: string): void {
   const tmp = `${path}.${process.pid}.tmp`;
+  let mode: number | undefined;
   try {
-    writeFileSync(tmp, content);
-    try {
-      renameSync(tmp, path);
-    } catch (e) {
-      // Windows cannot rename over an existing file: only then take the old one out.
-      if (process.platform !== 'win32') throw e;
-      rmSync(path, { force: true });
-      renameSync(tmp, path);
-    }
+    const target = lstatSync(path);
+    if (target.isFile()) mode = target.mode & 0o7777;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+
+  try {
+    writeFileSync(tmp, content, mode === undefined ? undefined : { mode: 0o600 });
+    if (mode !== undefined) chmodSync(tmp, mode);
+    replaceFile(tmp, path);
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;

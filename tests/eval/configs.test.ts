@@ -146,6 +146,46 @@ test('claude-code on a Claude model talks to Anthropic with the eval credential 
   expect(keyed.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
 });
 
+test('readOutcome uses the run ledger once for request and recovery diagnostics', () => {
+  const ledger = [
+    { t: 'run_start', task: 'x' },
+    { t: 'llm', prompt: 10, completion: 2 },
+    { t: 'empty_reply_retry', attempt: 1 },
+    { t: 'llm', prompt: 20, completion: 3 },
+    { t: 'compact_start' },
+    { t: 'compact', reason: 'soft' },
+    { t: 'arg_coerced', adjustments: [{ kind: 'alias' }, { kind: 'coerce' }, { kind: 'coerce' }] },
+    { t: 'final', status: 'done', asks: 0, falseClaims: 0 },
+  ].map((r) => JSON.stringify(r)).join('\n');
+  const stdout = `${ledger}\n${JSON.stringify({ t: 'llm', prompt: 10, completion: 2 })}`;
+  expect(readOutcome('parmanu-agent', stdout, 0, ledger)).toMatchObject({
+    llmReplies: 2,
+    emptyReplyRetries: 1,
+    compactions: 1,
+    argAliases: 1,
+    argCoercions: 2,
+  });
+});
+
+test('readOutcome falls back to the complete stdout event stream if the ledger is incomplete', () => {
+  const stdout = [
+    { t: 'run_start' },
+    { t: 'llm', prompt: 1, completion: 1 },
+    { t: 'final', status: 'done' },
+  ].map((r) => JSON.stringify(r)).join('\n');
+  expect(readOutcome('parmanu-agent', stdout, 0, '{torn').llmReplies).toBe(1);
+});
+
+test('readOutcome leaves new diagnostics unknown without a ledger event stream', () => {
+  expect(readOutcome('parmanu', '', 0)).toMatchObject({
+    llmReplies: null,
+    emptyReplyRetries: null,
+    compactions: null,
+    argAliases: null,
+    argCoercions: null,
+  });
+});
+
 test('readOutcome sums parmanu usage and reads the final record', () => {
   const out = [
     JSON.stringify({ t: 'run_start', task: 'x' }),
@@ -154,7 +194,7 @@ test('readOutcome sums parmanu usage and reads the final record', () => {
     JSON.stringify({ t: 'capsule_end', usage: { prompt: 50, completion: 5 }, parseFailures: 0 }),
     JSON.stringify({ t: 'final', status: 'done', verified: true, falseClaims: 2, asks: 1 }),
   ].join('\r\n');
-  expect(readOutcome('parmanu', out, 0)).toEqual({ claimed: true, promptTokens: 150, completionTokens: 15, asks: 1, falseClaimsCaught: 2, parseFailures: 1 });
-  expect(readOutcome('parmanu-loose', '', null)).toEqual({ claimed: false, promptTokens: 0, completionTokens: 0, asks: null, falseClaimsCaught: null, parseFailures: 0 });
-  expect(readOutcome('aider', out, 0)).toEqual({ claimed: null, promptTokens: null, completionTokens: null, asks: null, falseClaimsCaught: null, parseFailures: null });
+  expect(readOutcome('parmanu', out, 0)).toEqual({ claimed: true, promptTokens: 150, completionTokens: 15, asks: 1, falseClaimsCaught: 2, parseFailures: 1, llmReplies: null, emptyReplyRetries: null, compactions: null, argAliases: null, argCoercions: null });
+  expect(readOutcome('parmanu-loose', '', null)).toEqual({ claimed: false, promptTokens: 0, completionTokens: 0, asks: null, falseClaimsCaught: null, parseFailures: 0, llmReplies: null, emptyReplyRetries: null, compactions: null, argAliases: null, argCoercions: null });
+  expect(readOutcome('aider', out, 0)).toEqual({ claimed: null, promptTokens: null, completionTokens: null, asks: null, falseClaimsCaught: null, parseFailures: null, llmReplies: null, emptyReplyRetries: null, compactions: null, argAliases: null, argCoercions: null });
 });

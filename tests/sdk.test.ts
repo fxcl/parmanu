@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_ENV } from '../src/config/settings';
 import { runRpc } from '../src/headless/rpc';
+import { RequestRejectedError } from '../src/llm/client';
 import { createSession, RpcClient } from '../src/sdk';
 import { FakeLLM, call, say } from './helpers/fake-llm';
 import { fixtureFiles, makeRepo } from './helpers/repo';
@@ -72,6 +73,32 @@ describe('sdk', () => {
     let err = '';
     await createSession({ cwd: root, env: { ...env, ANU_MODEL: '' }, includeGlobal: false }).catch((e) => (err = e.message));
     expect(err).toContain('no model');
+  });
+
+  test('RpcClient preserves the optional rejection detail through the server JSON response', async () => {
+    const { root, env } = place();
+    const toServer = pipe();
+    const toClient = pipe();
+    const server = runRpc({
+      setup: {
+        root, env, model: 'fake-model', baseUrl: 'http://127.0.0.1:9/v1', apiKey: undefined,
+        includeGlobal: false, wallMs: 60_000,
+        makeLLM: () => ({ async chat() { throw new RequestRejectedError('request rejected', 404, 'other', 'synthetic model is unavailable'); } }),
+      },
+      lines: toServer.lines(),
+      out: (s) => toClient.push(s),
+      err: () => {},
+    }).finally(() => toClient.end());
+    const client = new RpcClient({ write: (line) => toServer.push(line), lines: toClient.lines(), end: () => toServer.end() });
+    try {
+      await client.ready;
+      const result = await client.prompt('hi');
+      expect(result.status).toBe('infra_error');
+      expect(result.detail).toBe('synthetic model is unavailable');
+    } finally {
+      await client.close();
+      await server;
+    }
   });
 
   test('RpcClient drives an rpc session and answers its questions', async () => {

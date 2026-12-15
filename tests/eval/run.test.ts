@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readResults } from '../../src/eval/results';
@@ -51,6 +51,35 @@ test('runs each exercise, scores it and appends a result', async () => {
   expect(readFileSync(join(leapDir, 'prompt.md'), 'utf8')).toContain('Leap years.');
   expect(readFileSync(join(leapDir, 'agent.out'), 'utf8')).not.toContain('sk-secret-1');
   expect(readResults(opts.results).length).toBe(4);
+});
+
+test('reads one run ledger and does not count its JSON stdout copy twice', async () => {
+  const { deps, opts } = fixture();
+  const res = await runPolyglot({ ...opts, only: ['python/two-fer'] }, {
+    ...deps,
+    runAgent: async (_argv, o) => {
+      const ledgerDir = join(o.cwd, '.anu', 'runs', 'synthetic-run');
+      const records = [
+        { t: 'run_start', task: 'x' },
+        { t: 'llm', prompt: 10, completion: 2 },
+        { t: 'empty_reply_retry', attempt: 1 },
+        { t: 'llm', prompt: 20, completion: 3 },
+        { t: 'compact', reason: 'soft' },
+        { t: 'arg_coerced', adjustments: [{ kind: 'alias' }, { kind: 'coerce' }] },
+        { t: 'final', status: 'done', asks: 0, falseClaims: 0 },
+      ].map((r) => JSON.stringify(r));
+      mkdirSync(ledgerDir, { recursive: true });
+      writeFileSync(join(ledgerDir, 'ledger.jsonl'), `${records.join('\n')}\n`);
+      return { code: 0, timedOut: false, stdout: `${records.join('\n')}\n`, stderr: '', ms: 1200 };
+    },
+  });
+  expect(res[0]).toMatchObject({
+    llmReplies: 2,
+    emptyReplyRetries: 1,
+    compactions: 1,
+    argAliases: 1,
+    argCoercions: 1,
+  });
 });
 
 test('a second run skips exercises that already have a result', async () => {

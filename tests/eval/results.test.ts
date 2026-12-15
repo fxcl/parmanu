@@ -41,6 +41,7 @@ test('appendResult writes JSON lines and readResults keeps the latest per key', 
   const rs = readResults(path);
   expect(rs.length).toBe(2);
   expect(rs.find((r) => r.exercise === 'python/two-fer')!.passed).toBe(false);
+  expect(rs.find((r) => r.exercise === 'python/two-fer')!.llmReplies).toBeUndefined();
 });
 
 test('resultKey is config, model and exercise', () => {

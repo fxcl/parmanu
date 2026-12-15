@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { redact } from '../llm/key';
 import { type AgentRun, agentCommand, type Config, readOutcome, writeAgentFiles } from './configs';
@@ -70,6 +70,21 @@ export const defaultDeps: PolyglotDeps = {
 
 export const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, '_');
 
+function readRunLedger(repo: string): string | undefined {
+  const runsDir = join(repo, '.anu', 'runs');
+  if (!existsSync(runsDir)) return undefined;
+  const ledgers = readdirSync(runsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(runsDir, entry.name, 'ledger.jsonl'))
+    .filter(existsSync);
+  if (ledgers.length !== 1) return undefined;
+  try {
+    return readFileSync(ledgers[0], 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runPolyglot(o: PolyglotOptions, deps: PolyglotDeps = defaultDeps): Promise<EvalResult[]> {
   const all = listExercises(o.bench);
   const dev = devIds(all);
@@ -110,7 +125,8 @@ export async function runPolyglot(o: PolyglotOptions, deps: PolyglotDeps = defau
     const startedAt = new Date().toISOString();
     const agent = await deps.runAgent(cmd.argv, { cwd: prepared.dir, env: cmd.env, timeoutMs: (budgetMin + 1) * 60_000 });
     writeFileSync(join(runDir, 'agent.out'), redact(`${agent.stdout}\n--- stderr ---\n${agent.stderr}`, o.apiKey));
-    const outcome = readOutcome(o.config, agent.stdout, agent.timedOut ? null : agent.code);
+    const parmanu = o.config === 'parmanu' || o.config === 'parmanu-loose' || o.config === 'parmanu-agent';
+    const outcome = readOutcome(o.config, agent.stdout, agent.timedOut ? null : agent.code, parmanu ? readRunLedger(prepared.dir) : undefined);
     const imageLost = deps.ensureImage?.(o.image) ?? false;
     const late = (o.graceMin ?? 0) > 0 && agent.ms > o.wallMin * 60_000;
     const score = await deps.score(ex, prepared.dir, join(runDir, 'score'), o.image);
@@ -135,6 +151,11 @@ export async function runPolyglot(o: PolyglotOptions, deps: PolyglotDeps = defau
       asks: outcome.asks,
       falseClaimsCaught: outcome.falseClaimsCaught,
       parseFailures: outcome.parseFailures,
+      llmReplies: outcome.llmReplies,
+      emptyReplyRetries: outcome.emptyReplyRetries,
+      compactions: outcome.compactions,
+      argAliases: outcome.argAliases,
+      argCoercions: outcome.argCoercions,
       testTail: score.testTail,
       ...(imageLost ? { imageLost: true } : {}),
       ...(late ? { late: true } : {}),

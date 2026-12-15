@@ -11,10 +11,12 @@ import { buildNodeSdk } from '../scripts/release';
 
 setDefaultTimeout(60_000);
 
-// RpcClient keeps its own copy of RunResult so the Node bundle and its types import nothing from the agent; the two
-// must stay the same shape (the typecheck fails here if they drift).
+// The standalone Node declarations deliberately copy the result type without importing agent dependencies.
+// Mutual assignability alone misses optional fields, so compare the keys too.
 const sameShape: [RunResult, RpcRunResult] = [{} as RpcRunResult, {} as RunResult];
+const sameKeys: [Exclude<keyof RunResult, keyof RpcRunResult>, Exclude<keyof RpcRunResult, keyof RunResult>] extends [never, never] ? true : false = true;
 void sameShape;
+void sameKeys;
 
 const repo = join(import.meta.dir, '..');
 const out = mkdtempSync(join(tmpdir(), 'parmanu-sdk-'));

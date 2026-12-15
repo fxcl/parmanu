@@ -92,7 +92,15 @@ The report has one table per model, with these columns:
 - mean wall time
 - mean tokens
 
-Below the table, an exact McNemar test pairs parmanu with each other config on the same exercises.
+Below the table, an exact McNemar test pairs parmanu with each other config on the same exercises. The report adds a ledger diagnostics line for each parmanu config/split group, with totals and the number of runs that had each metric; legacy results without these fields show `n/a`.
+
+Ledger diagnostics are read from the exercise repo's `.anu/runs/<id>/ledger.jsonl`; JSONL on stdout is used only when that ledger is unavailable, so the same events are never counted twice:
+- **Main LLM replies** counts `llm` ledger records: successfully returned main agent-loop replies. It does not count every physical HTTP request or compaction summary request, so it is not a count of all logical requests.
+- **Empty-reply retries** counts `empty_reply_retry` events.
+- **Successful compactions** counts completed `compact` events, excluding starts, failures and skipped compactions.
+- **Argument aliases** and **argument coercions** count individual adjustments in `arg_coerced` events, split by `kind`.
+
+The report sums only parmanu-series runs with a known value for each metric and shows that coverage beside the total. A missing or incomplete event stream remains unknown rather than being reported as zero. The ledger does not record compaction-summary token usage, so token totals for these runs are `n/a`.
 
 ## Fairness rules
 
