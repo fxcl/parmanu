@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { Session as SessionFile } from '../agent/agent';
 import { newRunId } from '../ledger/ledger';
 import type { Message } from '../llm/types';
-import { addTurn, readInfo, readTurns, type RunInfo, sessionFile, type TurnMark, writeInfo } from './turns';
+import { addTurn, readInfo, readTurns, type RunInfo, sessionFile, titleOf, type TurnMark, writeInfo } from './turns';
 
 const esc = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 
@@ -40,6 +40,37 @@ function ledgerTotals(runDir: string): { prompt: number; completion: number; cac
   return t;
 }
 
+/** Lines of tool output an HTML export keeps whole; past this the head and tail stay and the middle is named. */
+const EXPORT_TOOL_LINES = 400;
+
+function trimForExport(text: string): string {
+  const lines = text.split('\n');
+  if (lines.length <= EXPORT_TOOL_LINES) return text;
+  const half = EXPORT_TOOL_LINES / 2;
+  return [...lines.slice(0, half), `… [${lines.length - EXPORT_TOOL_LINES} lines omitted] …`, ...lines.slice(-half)].join('\n');
+}
+
+/**
+ * The compaction history the replayed messages no longer show: each rebase/truncate record in file order, as one
+ * line. Sessions written before v2 deltas have none to show; JSONL export keeps the records themselves verbatim.
+ */
+function compactionNotes(runDir: string, n: (x: number) => string): string[] {
+  const file = sessionFile(runDir);
+  if (!existsSync(file)) return [];
+  const out: string[] = [];
+  for (const l of readFileSync(file, 'utf8').split('\n')) {
+    if (!l.trim()) continue;
+    try {
+      const r = JSON.parse(l) as { k?: string; reason?: unknown; tokensBefore?: unknown; count?: unknown };
+      if (r.k === 'rebase') out.push(`compacted${typeof r.reason === 'string' && r.reason ? ` (${r.reason})` : ''}: context was ~${n(Number(r.tokensBefore) || 0)} tokens`);
+      else if (r.k === 'truncate') out.push(`history truncated${typeof r.reason === 'string' && r.reason ? ` (${r.reason})` : ''}: kept the first ${n(Number(r.count) || 0)} messages`);
+    } catch {
+      // a torn line does not stop the export, as in Session.load
+    }
+  }
+  return out;
+}
+
 /** One text with diff lines coloured: green additions, red deletions, file headers left uncoloured. */
 function colorDiff(text: string): string {
   return text
@@ -58,7 +89,7 @@ function colorDiff(text: string): string {
 export function exportHtml(runDir: string): string {
   const s = SessionFile.load(sessionFile(runDir));
   const info = readInfo(runDir);
-  const title = info.name ?? s.meta?.task.split('\n')[0]!.slice(0, 80) ?? 'parmanu session';
+  const title = info.name ?? (s.meta ? titleOf(s.meta.task) : 'parmanu session');
   const totals = ledgerTotals(runDir);
   const n = (x: number) => x.toLocaleString('en-US');
   const stats = [
@@ -82,13 +113,17 @@ export function exportHtml(runDir: string): string {
         .join('');
       const result =
         m.role === 'tool'
-          ? `<details><summary>tool result</summary><pre>${colorDiff(m.content)}</pre></details>`
+          ? `<details><summary>tool result</summary><pre>${colorDiff(trimForExport(m.content))}</pre></details>`
           : esc(m.content);
       const images = (m.images ?? []).map((i) => `<img alt="image" src="data:${esc(i.mime)};base64,${esc(i.data)}">`).join('');
       return `<div class="m ${m.role}"><div class="who">${m.role}</div>${result}${images}${calls}</div>`;
     })
     .join('\n');
-  return `<!doctype html>\n<html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${CSS}</style></head>\n<body><h1><mark>${esc(title)}</mark></h1>\n<div class="stats">${stats}</div>\n${body}\n</body></html>\n`;
+  const notes = compactionNotes(runDir, n);
+  const notesHtml = notes.length
+    ? `<details><summary>compactions (${notes.length})</summary><pre>${notes.map(esc).join('\n')}</pre></details>\n`
+    : '';
+  return `<!doctype html>\n<html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${CSS}</style></head>\n<body><h1><mark>${esc(title)}</mark></h1>\n<div class="stats">${stats}</div>\n${notesHtml}${body}\n</body></html>\n`;
 }
 
 /** A code fence longer than any backtick run in `text`, so the text cannot close it early. */
@@ -105,7 +140,7 @@ const fenceFor = (text: string): string => {
 export function exportMarkdown(runDir: string): string {
   const s = SessionFile.load(sessionFile(runDir));
   const info = readInfo(runDir);
-  const title = (info.name ?? s.meta?.task.split('\n')[0]!.slice(0, 80) ?? 'parmanu session').split('\n')[0]!;
+  const title = (info.name ?? (s.meta ? titleOf(s.meta.task) : 'parmanu session')).split('\n')[0]!;
   const totals = ledgerTotals(runDir);
   const n = (x: number) => x.toLocaleString('en-US');
   const parts: string[] = [

@@ -12,10 +12,11 @@ import packages from '../../docs/packages.md' with { type: 'text' };
 import permissions from '../../docs/permissions.md' with { type: 'text' };
 import quickstart from '../../docs/quickstart.md' with { type: 'text' };
 import settings from '../../docs/settings.md' with { type: 'text' };
+import security from '../../docs/security.md' with { type: 'text' };
 import { ToolError, type Tool } from '../tools/types';
 
 /** The user docs, bundled into the binary by `bun build --compile`, so an installed parmanu can read them. */
-const DOCS: Record<string, string> = { quickstart, settings, permissions, hooks, extensions, packages, agents, mcp, headless, web, chat, learn, cloud, cli };
+const DOCS: Record<string, string> = { quickstart, settings, permissions, hooks, extensions, packages, agents, mcp, headless, web, chat, learn, cloud, cli, security };
 
 export const docTopics = (): string[] => Object.keys(DOCS);
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describeCall, type PermSettings, Permissions, PLAN_BLOCKED, readPermissions, suggestRule } from '../../src/perm/policy';
@@ -82,6 +82,52 @@ describe('permission policy', () => {
     expect([b.cycle(), b.cycle(), b.cycle(), b.cycle(), b.cycle()]).toEqual(['auto', 'default', 'acceptEdits', 'plan', 'auto']);
     const s = new Permissions({ ...none(), defaultMode: 'bypassPermissions' }, root);
     expect([s.cycle(), s.cycle(), s.cycle(), s.cycle(), s.cycle()]).toEqual(['auto', 'default', 'acceptEdits', 'plan', 'bypassPermissions']);
+  });
+
+  test('writableRoots refuse edits outside them, in every mode; reads and shell are not path-checked', () => {
+    const s = { ...none(), writableRoots: ['src'] };
+    for (const mode of ['auto', 'acceptEdits', 'bypassPermissions'] as const) {
+      const p = new Permissions(s, root, mode);
+      expect(p.decide(call('write', { path: 'src/a.ts' })).kind).toBe('allow');
+      expect(p.decide(call('edit', { path: 'src' })).kind).toBe('allow');
+      expect(p.decide(call('write', { path: 'srcx/a.ts' })).kind).toBe('deny');
+      expect(p.decide(call('write', { path: '../outside.ts' })).kind).toBe('deny');
+      expect(p.decide(call('read', { path: 'elsewhere.ts' }, true)).kind).toBe('allow');
+    }
+    const refused = new Permissions(s, root).decide(call('write', { path: 'docs/a.md' }));
+    expect(refused.kind).toBe('deny');
+    if (refused.kind === 'deny') expect(refused.reason).toContain('outside every writableRoot (src)');
+  });
+
+  test('writableRoots see through symlinks: an edit reaching outside through a link inside a root is refused', () => {
+    const d = mkdtempSync(join(tmpdir(), 'parmanu-perm-'));
+    const proj = join(d, 'proj');
+    const outside = join(d, 'outside');
+    mkdirSync(join(proj, 'src'), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, 'secret.txt'), 'x');
+    try {
+      symlinkSync(outside, join(proj, 'src', 'link'), 'dir');
+      symlinkSync(join(outside, 'secret.txt'), join(proj, 'src', 'file-link.txt'));
+    } catch {
+      return; // symlink creation can need a privilege this platform does not grant the test runner
+    }
+    const p = new Permissions({ ...none(), writableRoots: ['src'] }, proj, 'bypassPermissions');
+    expect(p.decide(call('write', { path: 'src/link/evil.ts' })).kind).toBe('deny');
+    expect(p.decide(call('edit', { path: 'src/file-link.txt' })).kind).toBe('deny');
+    expect(p.decide(call('write', { path: 'src/ok.ts' })).kind).toBe('allow');
+  });
+
+  test('writableRoots are read from settings, and an untrusted project cannot set them', () => {
+    const d = mkdtempSync(join(tmpdir(), 'parmanu-perm-'));
+    const f = join(d, 'settings.json');
+    writeFileSync(f, JSON.stringify({ permissions: { writableRoots: ['src', 7, ''] } }));
+    const s = readPermissions([f]);
+    expect(s.writableRoots).toEqual(['src']);
+    expect(s.warnings).toEqual([`${f}: permissions.writableRoots: not a directory: 7`, `${f}: permissions.writableRoots: not a directory: ""`]);
+    const untrusted = readPermissions([f], [f]);
+    expect(untrusted.writableRoots).toEqual([]);
+    expect(untrusted.warnings).toEqual([`${f}: writableRoots is skipped until you trust this project (/trust)`]);
   });
 
   test('the question and the suggested rule', () => {

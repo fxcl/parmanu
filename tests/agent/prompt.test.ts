@@ -67,9 +67,13 @@ test('full mode downgrades to long on a small window, in the system prompt and t
   expect(systemFor(small, '')).toContain(LONG_GUIDE);
   expect(JSON.stringify(schemasFor(small))).not.toContain(FULL_TOOL_DOCS.bash?.slice(0, 80) ?? 'no-match');
   // An unknown window (0) keeps the explicit mode, and a window that can carry full keeps it too.
+  // Full measures ~7.3k tokens with its schemas: at 32k that is nearly a quarter of the window before
+  // the task, repo overview or rules, so full is kept only from 64k up.
   expect(systemFor({ ...base, window: 0 }, '')).toContain(FULL_GUIDE);
-  expect(systemFor({ ...base, window: 32768 }, '')).toContain(FULL_GUIDE);
-  expect(JSON.stringify(schemasFor({ ...base, window: 32768 }))).toContain(FULL_TOOL_DOCS.bash?.slice(0, 80) ?? 'no-match');
+  expect(systemFor({ ...base, window: 32768 }, '')).toContain(LONG_GUIDE);
+  expect(systemFor({ ...base, window: 32768 }, '')).not.toContain(FULL_GUIDE);
+  expect(systemFor({ ...base, window: 65536 }, '')).toContain(FULL_GUIDE);
+  expect(JSON.stringify(schemasFor({ ...base, window: 65536 }))).toContain(FULL_TOOL_DOCS.bash?.slice(0, 80) ?? 'no-match');
 });
 
 test('compaction asks for the constraints, dead ends and exact next action needed to continue', () => {
@@ -136,6 +140,26 @@ test('ANU_PROMPT=freehand warns at runtime, and no other mode does', () => {
   expect(warned).toHaveLength(1);
   expect(warned[0]).toContain('freehand');
   expect(warned[0]).toContain('small local models');
+});
+
+test('freehand downgrades to short on a small window, where the dropped scaffolding is what the model needs', () => {
+  const base = {
+    root: '/tmp', contextFiles: false, includeGlobal: false, promptMode: 'freehand',
+    ledger: { ofType: () => [], append: () => undefined },
+  } as unknown as AgentDeps;
+  const small = systemFor({ ...base, window: 16384 }, '');
+  expect(small).toContain('1. Understand. Find the code involved');
+  expect(small).toContain('# Working well');
+  // 32768 is DEFAULT_WINDOW, the fallback for a server that reports no window: it must downgrade too.
+  expect(systemFor({ ...base, window: 32768 }, '')).toContain('1. Understand. Find the code involved');
+  // A window that can carry freehand, and an explicit ask with an unknown window, keep it: positively
+  // the freehand guide, not merely the absence of the short one (full would pass that weaker check).
+  const kept = systemFor({ ...base, window: 65536 }, '');
+  expect(kept).toContain('You run in a small framework: one loop sends this conversation to you');
+  expect(kept).not.toContain('1. Understand. Find the code involved');
+  const unmeasured = systemFor({ ...base, window: 0 }, '');
+  expect(unmeasured).toContain('You run in a small framework: one loop sends this conversation to you');
+  expect(unmeasured).not.toContain('1. Understand. Find the code involved');
 });
 
 test('freehand mode drops the method scaffolding but keeps authority and rules', () => {

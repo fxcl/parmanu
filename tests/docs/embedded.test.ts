@@ -13,7 +13,8 @@ const ctx = {} as ToolContext;
 
 describe('embedded docs', () => {
   test('topics and text', () => {
-    expect(docTopics()).toEqual(['quickstart', 'settings', 'permissions', 'hooks', 'extensions', 'packages', 'agents', 'mcp', 'headless', 'web', 'chat', 'learn', 'cloud', 'cli']);
+    expect(docTopics()).toEqual(['quickstart', 'settings', 'permissions', 'hooks', 'extensions', 'packages', 'agents', 'mcp', 'headless', 'web', 'chat', 'learn', 'cloud', 'cli', 'security']);
+    expect(docText('security')?.startsWith('# Security')).toBe(true);
     expect(docText('cli')?.startsWith('# Command line')).toBe(true);
     expect(docText('cloud')?.startsWith('# Bedrock and Azure')).toBe(true);
     expect(docText('learn')?.startsWith('# Learned skills')).toBe(true);
@@ -31,7 +32,7 @@ describe('embedded docs', () => {
   });
 
   test('the docs tool lists topics, returns a doc, and rejects an unknown one', async () => {
-    expect(await docsTool.run({}, ctx)).toBe('Topics: quickstart, settings, permissions, hooks, extensions, packages, agents, mcp, headless, web, chat, learn, cloud, cli');
+    expect(await docsTool.run({}, ctx)).toBe('Topics: quickstart, settings, permissions, hooks, extensions, packages, agents, mcp, headless, web, chat, learn, cloud, cli, security');
     expect((await docsTool.run({ topic: 'settings' }, ctx)).startsWith('# Settings')).toBe(true);
     await expect(docsTool.run({ topic: 'nope' }, ctx)).rejects.toThrow('unknown topic: nope');
   });

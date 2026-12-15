@@ -73,4 +73,7 @@ export interface ChatResult {
 
 export interface LLM {
   chat(req: ChatRequest): Promise<ChatResult>;
+  /** True when this client replays reasoning it holds outside the session messages (Anthropic thinking
+   * blocks), so a rejection naming reasoning has something to strip even when the messages carry none. */
+  hasCarriedReasoning?(messages: Message[]): boolean;
 }

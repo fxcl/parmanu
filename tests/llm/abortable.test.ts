@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { AbortableLLM, Interrupted } from '../../src/llm/abortable';
 import { InfraError } from '../../src/llm/client';
-import type { ChatRequest, ChatResult, LLM } from '../../src/llm/types';
+import { LevelLLM } from '../../src/models/thinking';
+import type { ChatRequest, ChatResult, LLM, Message } from '../../src/llm/types';
 
 class Slow implements LLM {
   calls = 0;
@@ -39,5 +40,19 @@ describe('AbortableLLM', () => {
       },
     });
     await expect(llm.chat({ messages: [] })).rejects.toBeInstanceOf(InfraError);
+  });
+
+  test('hasCarriedReasoning reaches the inner client through chat\'s wrappers, and is false when it has none', () => {
+    const held: LLM = {
+      chat: async () => ({ content: '', toolCalls: [], usage: { prompt: 0, completion: 0 }, parseFailures: 0 }),
+      hasCarriedReasoning: (msgs) => msgs.some((m) => m.toolCalls?.some((c) => c.id === 'c1')),
+    };
+    const withCall: Message[] = [{ role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'read', args: {} }] }];
+    // The stack chat builds around the bare client (chat.ts wraps it in LevelLLM, then AbortableLLM).
+    const llm = new AbortableLLM(new LevelLLM(held, () => 'medium'));
+    expect(llm.hasCarriedReasoning(withCall)).toBe(true);
+    expect(llm.hasCarriedReasoning([])).toBe(false);
+    const bare = new AbortableLLM({ chat: held.chat });
+    expect(bare.hasCarriedReasoning(withCall)).toBe(false);
   });
 });

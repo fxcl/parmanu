@@ -1,4 +1,4 @@
-import type { ChatRequest, ChatResult, LLM } from './types';
+import type { ChatRequest, ChatResult, LLM, Message } from './types';
 
 /** The user stopped the turn (Esc or Ctrl-C). Not an infrastructure error: the session is kept as it is. */
 export class Interrupted extends Error {
@@ -28,6 +28,11 @@ export class AbortableLLM implements LLM {
   /** A fresh controller for the next turn. */
   reset(): void {
     if (this.ctl.signal.aborted) this.ctl = new AbortController();
+  }
+
+  /** Chat wraps the bare client in this, so the loop's carried-reasoning check must reach through it to the holder. */
+  hasCarriedReasoning(messages: Message[]): boolean {
+    return this.inner.hasCarriedReasoning?.(messages) ?? false;
   }
 
   async chat(req: ChatRequest): Promise<ChatResult> {

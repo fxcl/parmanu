@@ -47,6 +47,7 @@ anu config            # the settings in effect, and the files they came from
 | `ANU_EXEC` | prefix for shell commands, e.g. `docker exec -w /testbed box` |
 | `ANU_SHELL` | the shell commands run in; on Windows parmanu needs Git Bash on PATH, or this pointing at a bash |
 | `ANU_SHELL_SCRUB` | extra environment variable names kept out of the shell commands the model runs, comma-separated; a name may use `*` as a glob, e.g. `MY_SECRET,*_TOKEN`. parmanu's own keys (`ANU_API_KEY`, `ANU_LLAMAFORGE_CONFIG`, `ANU_EMBED_KEY`) are always kept out |
+| `ANU_SHELL_INCLUDE_ONLY` | when set, only these environment variable names (comma-separated, `*` globs allowed) reach the shell commands the model runs — e.g. `PATH,HOME,LANG`. parmanu's own keys stay out even when named; everything else is dropped, so include what your commands need. Unset keeps the scrub behaviour above |
 | `ANU_RETRY_WAIT_MS` | total time (ms) spent waiting between retries of one model request, across both provider clients; default `120000`. A server's `Retry-After` counts against the same budget |
 | `ANU_SCOPED_MODELS` | the models Ctrl+P cycles, comma-separated (`/scoped-models` in the chat sets it) |
 
@@ -56,7 +57,7 @@ The chat and `anu -p` start with these settings: the ones from the run that solv
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ANU_PROMPT` | `full` | the system prompt: `short`, `long`, `full` (the long guide with full tool descriptions), or `freehand` (a minimal-guidance prompt keeping the authority boundary and project rules; for eval comparison on capable models, never the default). Do not enable `freehand` for small local models: it drops the method scaffolding they need, and parmanu warns at startup when it is set. On a measured window under 32768 tokens, `full` is served as `long` instead (system prompt and tool descriptions together), because full measures about 8.3k tokens and would crowd out the task on a small local model |
+| `ANU_PROMPT` | `full` | the system prompt: `short`, `long`, `full` (the long guide with full tool descriptions), or `freehand` (a minimal-guidance prompt keeping the authority boundary and project rules; for eval comparison on capable models, never the default). Do not enable `freehand` for small local models: it drops the method scaffolding they need, and parmanu warns at startup when it is set. On a measured window of 32768 tokens or less (32768 is also the fallback when a server reports no window), `freehand` is served as `short` instead, so an inherited or copied setting does not silently degrade a small local model. On a measured window under 65536 tokens, `full` is served as `long` instead (system prompt and tool descriptions together), because full measures about 7.3k tokens and would crowd out the task on a small local model |
 | `ANU_TEMPERATURE` | `1.0` | sampling temperature |
 | `ANU_DESIGN` | `1` | after repeated failed checks with no progress, try a fresh design from the original code |
 | `ANU_CALLSITE` | `1` | on a repeated compile error, show the code that calls the broken name |
@@ -190,7 +191,8 @@ fills them in — a value you set in `models.json` always wins, and on your loca
 a hosted model's `cost` the same way (a manual `cost` in `models.json` wins; local models get none), and the
 model then sees its running cost in its harness state; a model with no known price shows no cost at all.
 Refresh the snapshot explicitly with `anu models --sync`, which downloads models.dev and writes `~/.anu/catalog.json`; a failed
-sync keeps the copy you have. Nothing downloads on its own.
+sync keeps the copy you have. Nothing downloads on its own. `ANU_MODEL_CATALOG_URL` points the sync at another
+http(s) mirror instead (no embedded credentials or fragment); an invalid override fails the sync untouched.
 
 ## Keys
 

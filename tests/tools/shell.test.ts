@@ -102,6 +102,20 @@ test('cleanEnv scrubs names and globs listed in ANU_SHELL_SCRUB, keeping the res
   expect(env.GITHUB_TOKEN).toBeUndefined();
 });
 
+test('cleanEnv with ANU_SHELL_INCLUDE_ONLY keeps only the allow-listed names, and secrets stay scrubbed', () => {
+  const env = cleanEnv({
+    PATH: '/bin',
+    HOME: '/home/x',
+    AWS_PROFILE: 'dev',
+    GITHUB_TOKEN: 't',
+    ANU_API_KEY: 'k',
+    ANU_SHELL_INCLUDE_ONLY: 'PATH, HOME, ANU_API_KEY, *_PROFILE',
+  });
+  expect(Object.keys(env).sort()).toEqual(['AWS_PROFILE', 'HOME', 'PATH']);
+  expect(env.ANU_API_KEY).toBeUndefined();
+  expect(env.GITHUB_TOKEN).toBeUndefined();
+});
+
 test('bash tool honours a model-set timeout_s and clamps it in the ledger', async () => {
   const root = makeRepo({});
   const ctx = makeCtx(root);

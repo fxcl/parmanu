@@ -42,16 +42,21 @@ interface RequestMetadata {
   sections: RequestSection[];
 }
 
+/** The hashes of a request's stable parts (system text, tool schemas): the one place they are computed,
+ * so the ledger metadata and the measured-count fingerprint can never hash different inputs. */
+const stablePartHashes = (req: ChatRequest) => ({
+  systemHash: hash(req.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n')),
+  toolsHash: hash(JSON.stringify(req.tools ?? [])),
+});
+
 /** What a request cost and which stable parts it used, for the ledger and /context. */
 export function requestMetadata(req: ChatRequest, context?: Message): RequestMetadata {
-  const system = req.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
   const inputTokens = estimateInputTokens(req);
   const outputTokens = estimateOutputTokens(req);
   const tools = toolsTokens(req.tools);
   const harness = context ? estimate(context) : 0;
   return {
-    systemHash: hash(system),
-    toolsHash: hash(JSON.stringify(req.tools ?? [])),
+    ...stablePartHashes(req),
     inputTokens,
     outputTokens,
     totalTokens: inputTokens + outputTokens,
@@ -83,8 +88,12 @@ export interface RequestSizes {
   requestHash: string;
 }
 
-/** The fingerprint a measured prompt count is checked against before it is trusted for this request shape. */
-const requestHashFor = (model: string, meta: RequestMetadata) => hash(`${model}|${meta.systemHash}|${meta.toolsHash}`);
+/** The fingerprint a measured prompt count is checked against before it is trusted for this request shape.
+ * Hashes only the stable parts, never the whole history, so sizing a request for compaction stays cheap
+ * as the history grows. Callers that already have the part hashes (buildTurnRequest's metadata) reuse
+ * them instead of hashing the same system text and tool schemas a second time. */
+const requestHashOf = (model: string, parts: { systemHash: string; toolsHash: string }) =>
+  hash(`${model}|${parts.systemHash}|${parts.toolsHash}`);
 
 /**
  * The one assembly both turn entry points share, so sizing and sending cannot drift apart.
@@ -124,7 +133,7 @@ export function estimateTurnRequest(a: State, opts: TurnRequestOptions): Request
   return {
     requestOnly: requestOnlyOf(context, tools),
     outputTokens: estimateOutputTokens(request),
-    requestHash: requestHashFor(a.deps.profile.model, requestMetadata(request)),
+    requestHash: requestHashOf(a.deps.profile.model, stablePartHashes(request)),
   };
 }
 
@@ -152,6 +161,6 @@ export function buildTurnRequest(a: State, opts: TurnRequestOptions): BuiltTurnR
     unpersistedTokens: requestOnly.tools + requestOnly.harness,
     requestOnly,
     metadata,
-    requestHash: requestHashFor(a.deps.profile.model, metadata),
+    requestHash: requestHashOf(a.deps.profile.model, metadata),
   };
 }

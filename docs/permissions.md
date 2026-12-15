@@ -68,9 +68,26 @@ The checks run in this order:
 
 1. `deny` refuses the call. A deny rule holds in every mode.
 2. Plan mode refuses anything that isn't read-only.
-3. `bypassPermissions` runs the rest.
-4. `ask` asks.
-5. `allow` runs the call without asking.
+3. `writableRoots` (below) refuses an edit outside the listed directories — in every mode, `bypassPermissions` included.
+4. `bypassPermissions` runs the rest.
+5. `ask` asks.
+6. `allow` runs the call without asking.
+
+### writableRoots
+
+`permissions.writableRoots` is a list of directories — relative to the project root, or absolute — that the edit tools
+(`write`, `edit`, `notebook_edit`) may write in. When the list is present and non-empty, an edit aimed anywhere else
+is refused, whatever the mode; reads are unaffected. It is a boundary for the tools that name a path: a shell command
+can still write anywhere, so pair it with `ask`/`deny` Bash rules if you need the shell fenced too. Like `allow` rules,
+a project's `writableRoots` is skipped until you trust the project.
+
+```json
+{
+  "permissions": {
+    "writableRoots": ["src", "test"]
+  }
+}
+```
 
 ### How rules name tools
 

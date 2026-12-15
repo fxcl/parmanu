@@ -82,6 +82,7 @@ describe('turnFacts signals', () => {
     const { a } = setup();
     expect(turnFacts(a)).not.toContain('Green checkpoint');
     expect(turnFacts(a)).not.toContain('Last edit failed');
+    expect(turnFacts(a)).not.toContain('Files touched by the last tool batch');
     a.green = { files: {}, diff: '' };
     a.greenTurn = 3;
     a.lastEditFailed = true;

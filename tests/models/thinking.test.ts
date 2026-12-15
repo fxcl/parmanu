@@ -45,4 +45,16 @@ describe('thinking levels', () => {
     expect(seen[0]).toEqual({ messages: [], think: false });
     expect(seen[1]).toEqual({ messages: [], thinkBudget: 384 });
   });
+
+  test('LevelLLM forwards hasCarriedReasoning at every level, and reports false when the inner client has none', () => {
+    const held: LLM = {
+      chat: async () => ({ content: '', toolCalls: [], usage: { prompt: 0, completion: 0 }, parseFailures: 0 }),
+      hasCarriedReasoning: (msgs) => msgs.length > 0,
+    };
+    const msgs: ChatRequest['messages'] = [{ role: 'user', content: 'fix it' }];
+    expect(new LevelLLM(held, () => 'off').hasCarriedReasoning(msgs)).toBe(true);
+    expect(new LevelLLM(held, () => 'medium').hasCarriedReasoning(msgs)).toBe(true);
+    expect(new LevelLLM(held, () => 'medium').hasCarriedReasoning([])).toBe(false);
+    expect(new LevelLLM({ chat: held.chat }, () => 'medium').hasCarriedReasoning(msgs)).toBe(false);
+  });
 });

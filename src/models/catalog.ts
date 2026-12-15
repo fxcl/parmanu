@@ -34,6 +34,25 @@ export interface Catalog {
 
 export const MODELS_DEV_URL = 'https://models.dev/api.json';
 
+/**
+ * Where a catalog sync fetches from: ANU_MODEL_CATALOG_URL (a mirror inside your own network, say) or models.dev.
+ * The override must be a plain http(s) URL — no embedded credentials or fragment to leak into logs or error text.
+ */
+export function catalogUrl(env: Env): string {
+  const raw = env.ANU_MODEL_CATALOG_URL?.trim();
+  if (!raw) return MODELS_DEV_URL;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new Error('ANU_MODEL_CATALOG_URL is not a valid URL; keeping the current catalog');
+  }
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.hash) {
+    throw new Error('ANU_MODEL_CATALOG_URL must be an http(s) URL without credentials or a fragment; keeping the current catalog');
+  }
+  return u.toString();
+}
+
 function parseCatalog(text: string): Catalog | null {
   try {
     const j = JSON.parse(text) as Catalog;
@@ -169,13 +188,13 @@ export function trimModelsDev(raw: unknown): Catalog {
   return { generated: new Date().toISOString().slice(0, 10), models };
 }
 
-export async function fetchModelsDev(fetchFn: typeof fetch = fetch): Promise<unknown> {
+export async function fetchModelsDev(fetchFn: typeof fetch = fetch, url: string = MODELS_DEV_URL): Promise<unknown> {
   // Bounded: a stalled connection must fail (and keep the current catalog) instead of parking forever.
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 30_000);
   try {
-    const res = await fetchFn(MODELS_DEV_URL, { signal: ctl.signal, headers: { 'user-agent': USER_AGENT } });
-    if (!res.ok) throw new Error(`models.dev answered HTTP ${res.status}`);
+    const res = await fetchFn(url, { signal: ctl.signal, headers: { 'user-agent': USER_AGENT } });
+    if (!res.ok) throw new Error(`the model catalog answered HTTP ${res.status}; keeping the current catalog`);
     return await res.json();
   } finally {
     clearTimeout(timer);
@@ -184,8 +203,8 @@ export async function fetchModelsDev(fetchFn: typeof fetch = fetch): Promise<unk
 
 /** Writes the trimmed catalog to the user's settings home atomically; a failed fetch leaves the old copy untouched. */
 export async function syncCatalog(env: Env, fetchFn: typeof fetch = fetch): Promise<{ path: string; models: number }> {
-  const catalog = trimModelsDev(await fetchModelsDev(fetchFn));
-  if (!Object.keys(catalog.models).length) throw new Error('models.dev returned no models; keeping the current catalog');
+  const catalog = trimModelsDev(await fetchModelsDev(fetchFn, catalogUrl(env)));
+  if (!Object.keys(catalog.models).length) throw new Error('the model catalog returned no models; keeping the current catalog');
   const home = settingsHome(env);
   mkdirSync(home, { recursive: true });
   const path = join(home, 'catalog.json');

@@ -1,4 +1,26 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+
+/**
+ * The real location of a path that may not exist yet: resolve the nearest existing ancestor (following
+ * symlinks), then re-append the rest lexically. A purely lexical check would let a symlink inside a
+ * writable root point an edit anywhere, since the edit tools write through links.
+ */
+function realPath(p: string): string {
+  const abs = resolve(p);
+  const rest: string[] = [];
+  let cur = abs;
+  for (;;) {
+    try {
+      return join(realpathSync(cur), ...rest);
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return abs;
+      rest.unshift(basename(cur));
+      cur = parent;
+    }
+  }
+}
 import { ASK_FIRST, EDIT_TOOLS, matchRule, parseRule, type Rule, ruleName, subject, urlHost } from './rules';
 
 /**
@@ -29,6 +51,12 @@ export interface RuleSet {
 export interface PermSettings extends RuleSet {
   /** permissions.defaultMode of the last file that sets one. */
   defaultMode?: Mode;
+  /**
+   * permissions.writableRoots across files: directories (relative to the project root, or absolute) the edit
+   * tools may write in. Empty or absent means no boundary. Like allow rules, it loosens nothing an untrusted
+   * project says, so a limited file's list is skipped with a warning.
+   */
+  writableRoots?: string[];
   warnings: string[];
 }
 
@@ -37,7 +65,7 @@ export interface PermSettings extends RuleSet {
  * From a `limited` file (an untrusted project's) only deny and ask rules count: they can only make parmanu more careful.
  */
 export function readPermissions(files: string[], limited: string[] = []): PermSettings {
-  const out: PermSettings = { allow: [], ask: [], deny: [], warnings: [] };
+  const out: PermSettings = { allow: [], ask: [], deny: [], writableRoots: [], warnings: [] };
   for (const file of files) {
     let json: unknown;
     try {
@@ -68,6 +96,16 @@ export function readPermissions(files: string[], limited: string[] = []): PermSe
         if (r) out[kind].push(r);
         else out.warnings.push(`${file}: permissions.${kind}: not a rule: ${JSON.stringify(text)}`);
       }
+    }
+    if (lim && perms.writableRoots !== undefined) {
+      out.warnings.push(`${file}: writableRoots is skipped until you trust this project (/trust)`);
+    } else if (perms.writableRoots !== undefined) {
+      if (!Array.isArray(perms.writableRoots)) out.warnings.push(`${file}: permissions.writableRoots must be a list of directories`);
+      else
+        for (const dir of perms.writableRoots) {
+          if (typeof dir === 'string' && dir.trim()) out.writableRoots!.push(dir);
+          else out.warnings.push(`${file}: permissions.writableRoots: not a directory: ${JSON.stringify(dir)}`);
+        }
     }
     const m = lim ? undefined : perms.defaultMode;
     if (typeof m === 'string' && isMode(m)) out.defaultMode = m;
@@ -139,14 +177,33 @@ export class Permissions {
   }
 
   /**
-   * Deny rules win, then plan mode (read-only tools only), then bypassPermissions (runs everything), then ask rules,
-   * then allow rules; with no rule, read-only tools run, auto runs everything, acceptEdits runs edits, others ask.
+   * Deny rules win, then plan mode (read-only tools only), then the writableRoots boundary for edit tools, then
+   * bypassPermissions (runs everything else), then ask rules, then allow rules; with no rule, read-only tools run,
+   * auto runs everything, acceptEdits runs edits, others ask.
    */
   decide(c: Call): Decision {
     const r = this.rules();
     const deny = r.deny.find((x) => matchRule(x, c.name, c.args, this.root, false));
     if (deny) return { kind: 'deny', reason: `Denied by the permission rule ${deny.text} (${deny.source}). Do not try to get around it; ask the user if you need it.` };
     if (this.mode === 'plan' && !c.readOnly) return { kind: 'deny', reason: PLAN_BLOCKED };
+    // writableRoots is a boundary, not a mode: it holds in bypassPermissions too, and only the edit tools have a
+    // path to check — a shell command can write anywhere, which no path check here can see.
+    const roots = this.settings.writableRoots ?? [];
+    if (roots.length && EDIT_TOOLS.includes(c.name)) {
+      const p = subject(c.name, c.args);
+      if (p !== undefined) {
+        const target = realPath(resolve(this.root, p));
+        const inside = roots.some((dir) => {
+          const rel = relative(realPath(resolve(this.root, dir)), target);
+          return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+        });
+        if (!inside)
+          return {
+            kind: 'deny',
+            reason: `${p} is outside every writableRoot (${roots.join(', ')}). Edits are limited to those directories; do not try to get around it; ask the user if you need it.`,
+          };
+      }
+    }
     if (this.mode === 'bypassPermissions') return { kind: 'allow' };
     const ask = r.ask.find((x) => matchRule(x, c.name, c.args, this.root, false));
     if (ask) return { kind: 'ask', rule: ask };

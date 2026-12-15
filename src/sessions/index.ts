@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { basename, dirname, join, resolve } from 'node:path';
 import { settingsHome } from '../config/settings';
 import { isSessionLocked, lockHolder, SessionBusyError } from './lock';
-import { readInfo, readTurns } from './turns';
+import { readInfo, readTurns, titleOf } from './turns';
 
 type Env = Record<string, string | undefined>;
 
@@ -16,7 +16,10 @@ export interface SessionEntry {
   first: string;
   messages: number;
   created: number;
+  /** The session file's mtime: when anything last wrote to it (stats windows and gc read this). */
   updated: number;
+  /** When the user last sent a message (the last turn mark), or the file's mtime when there are none. */
+  lastUserAt: number;
   parent?: { run: string; turn: number };
 }
 
@@ -75,10 +78,11 @@ function entry(runsDir: string, id: string): SessionEntry | null {
     runsDir,
     dir,
     ...(info.name ? { name: info.name } : {}),
-    first: firstTask(dir).split('\n')[0]!.slice(0, 80),
+    first: titleOf(firstTask(dir)),
     messages: turns.length,
     created: turns[0]?.at ?? st.birthtimeMs,
     updated: Math.round(st.mtimeMs),
+    lastUserAt: turns.at(-1)?.at ?? Math.round(st.mtimeMs),
     ...(info.parent ? { parent: info.parent } : {}),
   };
 }
@@ -95,6 +99,9 @@ export function listSessions(env: Env, opts: { runsDir?: string; named?: boolean
   }
   const sort = opts.sort ?? 'updated';
   if (sort === 'name') out.sort((a, b) => (a.name ?? a.first).localeCompare(b.name ?? b.first));
+  // 'updated' orders by when the user last spoke, not the file's mtime: a session mid-turn writes constantly and
+  // would otherwise sit on top of every list until it ends. `updated` itself stays the mtime for stats and gc.
+  else if (sort === 'updated') out.sort((a, b) => b.lastUserAt - a.lastUserAt || b.id.localeCompare(a.id));
   else out.sort((a, b) => b[sort] - a[sort] || b.id.localeCompare(a.id));
   return out;
 }

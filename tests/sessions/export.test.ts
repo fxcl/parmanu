@@ -106,6 +106,27 @@ describe('rich exports', () => {
     expect(md).not.toContain('you are parmanu');
   });
 
+  test('HTML truncates a long tool result to head and tail, and names the compaction history', () => {
+    const dir = sample();
+    const s = new Session(join(dir, 'session.jsonl'));
+    const big = Array.from({ length: 500 }, (_, i) => `line${i}`).join('\n');
+    s.push({ role: 'tool', toolCallId: 'c7', content: big });
+    s.push({ role: 'assistant', content: 'after' });
+    // A truncate record as the live loop writes it (a fresh Session's in-memory list is empty, so its
+    // truncate() guard would swallow this): replay keeps the first 7 messages, the big tool result among them.
+    const file = join(dir, 'session.jsonl');
+    writeFileSync(file, `${readFileSync(file, 'utf8')}${JSON.stringify({ k: 'truncate', count: 7, reason: 'repeated reply' })}\n`);
+    const html = exportHtml(dir);
+    expect(html).toContain('line0');
+    expect(html).toContain('line499');
+    expect(html).toContain('[100 lines omitted]');
+    expect(html).not.toContain('\nline250\n');
+    expect(html).toContain('compactions (1)');
+    expect(html).toContain('history truncated (repeated reply): kept the first 7 messages');
+    // Markdown stays the archival copy: the whole tool result is there.
+    expect(exportMarkdown(dir)).toContain('line250');
+  });
+
   test('Markdown escapes summaries and titles and fences tool text the content cannot close', () => {
     const dir = sample();
     writeInfo(dir, { name: '<script>title</script>\ninjected heading' });

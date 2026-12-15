@@ -85,7 +85,7 @@ export function turnFacts(a: State): string {
     // No-op lines are omitted: this block is the last thing a small model reads each turn, and a constant
     // "none yet" / "failed: no" spends that attention on nothing actionable.
     ...(a.green ? [`- Green checkpoint: yes (turn ${a.greenTurn}).`] : []),
-    `- Files touched by the last tool batch: ${touched || 'none'}.`,
+    ...(touched ? [`- Files touched by the last tool batch: ${touched}.`] : []),
     ...(a.lastEditFailed || a.refusedTurns > 0
       ? [`- Last edit failed: ${a.lastEditFailed ? 'yes' : 'no'}; repeated tool refusals: ${a.refusedTurns}.`]
       : []),

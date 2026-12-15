@@ -12,9 +12,10 @@ const SECRET_VARS = new Set(['ANU_API_KEY', 'ANU_LLAMAFORGE_CONFIG', 'ANU_EMBED_
  * ANU_SHELL_SCRUB: extra variable names to keep out of shell commands, comma-separated; a token may use `*`
  * as a glob (for example `*_TOKEN`). The harness's own keys above are always scrubbed, whatever it lists.
  */
-export function scrubPatterns(env: Record<string, string | undefined> = process.env): RegExp[] {
-  const out: RegExp[] = [...SECRET_VARS].map((k) => new RegExp(`^${k}$`));
-  for (const raw of (env.ANU_SHELL_SCRUB ?? '').split(',')) {
+/** Comma-separated variable-name patterns, each a literal or a `*` glob (for example `*_TOKEN`). */
+function namePatterns(list: string): RegExp[] {
+  const out: RegExp[] = [];
+  for (const raw of list.split(',')) {
     const token = raw.trim();
     if (!token) continue;
     const body = token
@@ -26,10 +27,30 @@ export function scrubPatterns(env: Record<string, string | undefined> = process.
   return out;
 }
 
+export function scrubPatterns(env: Record<string, string | undefined> = process.env): RegExp[] {
+  return [...SECRET_VARS].map((k) => new RegExp(`^${k}$`)).concat(namePatterns(env.ANU_SHELL_SCRUB ?? ''));
+}
+
+/**
+ * ANU_SHELL_INCLUDE_ONLY: when set (comma-separated names or `*` globs), only matching variables reach shell
+ * commands at all — the allow-list twin of the scrub list above, and the reliable direction when the caller's
+ * environment is not yours. The harness's own keys stay scrubbed even when the allow-list names them; a command
+ * still needs the essentials it uses (include PATH, HOME and friends yourself). Unset keeps every variable the
+ * scrub list lets through, as before.
+ */
+export function includeOnlyPatterns(env: Record<string, string | undefined> = process.env): RegExp[] {
+  return namePatterns(env.ANU_SHELL_INCLUDE_ONLY ?? '');
+}
+
 export function cleanEnv(env: Record<string, string | undefined> = process.env): Record<string, string> {
   const scrub = scrubPatterns(env);
+  const only = includeOnlyPatterns(env);
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(env)) if (v !== undefined && !scrub.some((re) => re.test(k))) out[k] = v;
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined || scrub.some((re) => re.test(k))) continue;
+    if (only.length && !only.some((re) => re.test(k))) continue;
+    out[k] = v;
+  }
   return out;
 }
 

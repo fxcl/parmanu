@@ -333,6 +333,9 @@ async function loop(a: State): Promise<RunResult> {
   });
 
   let gated = false;
+  // Consecutive empty replies resent in place (below): a completed request can still carry no answer at all,
+  // and writing that empty turn into the session teaches the next request nothing but the gap.
+  let emptyRetries = 0;
   while (a.turn < maxTurns) {
     const raced = await takeRace(a);
     if (raced) return raced;
@@ -377,10 +380,9 @@ async function loop(a: State): Promise<RunResult> {
         // below. "Nothing carries any" must also ask the client: AnthropicClient holds its thinking blocks in
         // memory, keyed by tool-call id and never in the session message, yet replays them on the next request —
         // and the stripped resend (stripReasoning, which request.ts forwards) is what clears them there.
-        const heldByClient = (deps.llm as { hasCarriedReasoning?: (msgs: Message[]) => boolean }).hasCarriedReasoning;
         const carriesReasoning =
           a.session.messages.some((m) => m.reasoningDetails !== undefined || m.toolCalls?.some((c) => c.extra)) ||
-          (typeof heldByClient === 'function' && heldByClient.call(deps.llm, a.session.messages));
+          deps.llm.hasCarriedReasoning?.(a.session.messages) === true;
         if (e.kind === 'reasoning' && !a.reasoningStripped && !a.pendingReasoning && carriesReasoning) {
           a.pendingReasoning = { status: e.status };
           a.turn--;
@@ -428,6 +430,19 @@ async function loop(a: State): Promise<RunResult> {
     });
     a.deep = false;
     if (r.content.trim()) a.lastTextTurn = a.turn;
+
+    // An empty reply (no text, no tool call, not cut off by the output limit, nothing unparsable) is resent
+    // in place up to twice: no empty assistant turn and no nudge enters the session, so the retry sees exactly
+    // the conversation the empty reply did. The usage above is still priced and ledgered, as it was spent.
+    // A truncated or unparsable reply is not empty in this sense and keeps its named nudge below.
+    const emptyReply = r.toolCalls.length === 0 && !r.content.trim() && !r.truncated && !r.parseFailures;
+    if (emptyReply && emptyRetries < 2) {
+      emptyRetries++;
+      deps.ledger.append('empty_reply_retry', { turn: a.turn, attempt: emptyRetries });
+      a.turn--;
+      continue;
+    }
+    if (!emptyReply) emptyRetries = 0;
 
     if (r.toolCalls.length === 0) {
       a.noCall++;

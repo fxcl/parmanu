@@ -26,6 +26,18 @@ export interface RunInfo {
   labels?: Record<string, string>;
 }
 
+/**
+ * A session title from its first line: cut at a word boundary within `max` characters, so a list never shows
+ * half a word. A single word longer than `max` is cut hard — there is no boundary to give it.
+ */
+export function titleOf(text: string, max = 80): string {
+  const line = text.split('\n')[0] ?? '';
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max);
+  const at = Math.max(cut.lastIndexOf(' '), cut.lastIndexOf('\t'));
+  return (at > 0 ? cut.slice(0, at) : cut).trimEnd();
+}
+
 export const sessionFile = (runDir: string) => join(runDir, 'session.jsonl');
 const turnsFile = (runDir: string) => join(runDir, 'turns.jsonl');
 const infoFile = (runDir: string) => join(runDir, 'info.json');

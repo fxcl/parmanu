@@ -27,10 +27,17 @@ export const promptModeFromEnv = (env: Record<string, string | undefined>): Prom
 };
 export const modeOf = (deps: AgentDeps): PromptMode => {
   const mode = deps.promptMode ?? 'short';
-  // Full mode's system prompt plus full tool descriptions measure ~8.3k tokens, over half of a 16k window and
-  // all of an 8k one; below 32k the run gets the long guide instead, in prompt and schemas together (both read
-  // the mode here). An unknown window (0) keeps the requested mode.
-  return mode === 'full' && deps.window > 0 && deps.window < 32768 ? 'long' : mode;
+  // Full mode's system prompt plus full tool descriptions measure ~7.3k tokens: a quarter of a 32k window
+  // before the task, rules or history, so below 64k the run gets the long guide instead, in prompt and
+  // schemas together (both read the mode here). Freehand drops the method scaffolding small models need,
+  // so at or below 32k it gets short instead: a startup warning (promptModeFromEnv) does not rescue an
+  // inherited or copied ANU_PROMPT=freehand on a small local model, the downgrade does. The comparison
+  // includes 32768 itself because that is DEFAULT_WINDOW, the fallback detectWindow returns when a server
+  // reports no window at all: a strict < would let exactly the unmeasured small-local case keep freehand.
+  // An unknown window (0) keeps the requested mode, so an explicit eval ask is honoured when unmeasured.
+  if (mode === 'full' && deps.window > 0 && deps.window < 65536) return 'long';
+  if (mode === 'freehand' && deps.window > 0 && deps.window <= 32768) return 'short';
+  return mode;
 };
 // A subagent's role outranks the run's prompt mode here too (prompt.ts picks its guide the same way), so a
 // chat subagent inheriting promptMode 'full' from its parent does not pay for full tool descriptions.

@@ -1,5 +1,5 @@
 import { DEFAULT_THINK, thinkFromEnv } from '../agent/agent';
-import type { ChatRequest, ChatResult, LLM } from '../llm/types';
+import type { ChatRequest, ChatResult, LLM, Message } from '../llm/types';
 import type { ModelDef } from './registry';
 
 export const LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -42,6 +42,11 @@ export class LevelLLM implements LLM {
     readonly inner: LLM,
     private level: () => Level,
   ) {}
+
+  /** The level only shapes outgoing requests; reasoning the inner client holds is still the inner client's to report. */
+  hasCarriedReasoning(messages: Message[]): boolean {
+    return this.inner.hasCarriedReasoning?.(messages) ?? false;
+  }
 
   chat(req: ChatRequest): Promise<ChatResult> {
     if (this.level() !== 'off') return this.inner.chat(req);

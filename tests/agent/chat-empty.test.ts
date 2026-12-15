@@ -31,17 +31,32 @@ function deps(llm: LLM): AgentDeps {
 }
 
 describe('chat: a reply with no text', () => {
-  test('gets one nudge, and the answer that follows is the summary', async () => {
+  test('is resent in place: no empty turn and no nudge enter the conversation, and the answer is the summary', async () => {
     const fake = new FakeLLM([say(''), say('the answer')]);
-    const res = await runAgent(deps(fake), 'what is in math.js?');
+    const d = deps(fake);
+    const res = await runAgent(d, 'what is in math.js?');
     expect(res.summary).toBe('the answer');
-    expect(fake.requests[1]!.messages.some((m) => m.role === 'user' && m.content.includes('Your reply had no text'))).toBe(true);
+    // The resend saw the same conversation: no empty assistant turn, no "say it" nudge.
+    expect(fake.requests[1]!.messages.some((m) => m.role === 'assistant' && m.content === '')).toBe(false);
+    expect(fake.requests[1]!.messages.some((m) => m.content.includes('Your reply had no text'))).toBe(false);
+    expect(d.ledger.ofType('empty_reply_retry')).toHaveLength(1);
   });
 
-  test('two empty replies in a row still end the turn', async () => {
-    const fake = new FakeLLM([say(''), say('')]);
-    const res = await runAgent(deps(fake), 'hi');
+  test('two silent resends, then the named nudge, then the turn ends', async () => {
+    const fake = new FakeLLM([say(''), say(''), say(''), say('')]);
+    const d = deps(fake);
+    const res = await runAgent(d, 'hi');
     expect(res.summary).toBe('done');
     expect(fake.remaining).toBe(0);
+    expect(d.ledger.ofType('empty_reply_retry')).toHaveLength(2);
+    // The third empty fell through to the old path, which nudged once.
+    expect(fake.requests[3]!.messages.some((m) => m.content.includes('Your reply had no text'))).toBe(true);
+  });
+
+  test('a truncated empty reply keeps its output-limit nudge instead of a silent resend', async () => {
+    const d = deps(new FakeLLM([{ content: '', truncated: true }, say('the answer')]));
+    const res = await runAgent(d, 'hi');
+    expect(res.summary).toBe('the answer');
+    expect(d.ledger.ofType('empty_reply_retry')).toHaveLength(0);
   });
 });

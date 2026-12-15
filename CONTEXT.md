@@ -156,10 +156,11 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   meter line sums those stored values; repricing the whole ledger at today's rates would rewrite history whenever
   the model changes mid-session. Records written before pricing existed have no `cost` and are the only ones
   repriced.
-- Prompt size follows the measured window: `full` (system prompt plus full tool descriptions, about 8.3k tokens
-  measured) is served as `long` when the slot's window is under 32768 tokens, decided in `modeOf` so the system
-  prompt and the tool schemas downgrade together. An unknown window (0) keeps the requested mode. The chat
-  default stays `full` for windows that can carry it.
+- Prompt size follows the measured window: `full` (system prompt plus full tool descriptions, about 7.3k tokens
+  measured) is served as `long` when the slot's window is under 65536 tokens, and `freehand` is served as `short`
+  at or below 32768 tokens (32768 is also `DEFAULT_WINDOW`, the fallback when a server reports no window), decided
+  in `modeOf` so the system prompt and the tool schemas downgrade together. An unknown window (0) keeps the
+  requested mode. The chat default stays `full` for windows that can carry it.
 - Simplicity budget (from the `824d59b..HEAD` review, +14.7k/-2.6k lines): that range mostly absorbed new
   periphery rather than simplifying the core. New periphery features are frozen unless they delete equivalent
   complexity, and refactor commits are judged by net lines deleted, not added.

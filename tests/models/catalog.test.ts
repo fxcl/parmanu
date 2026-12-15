@@ -128,6 +128,21 @@ describe('syncCatalog', () => {
     expect(loadCatalog(env).models['m1']).toEqual({ c: 32000, o: 4096 });
   });
 
+  test('ANU_MODEL_CATALOG_URL points the sync at a mirror; a bad override fails before any fetch', async () => {
+    let url: unknown;
+    const spy = (async (u: unknown) => {
+      url = u;
+      return Response.json(payload);
+    }) as unknown as typeof fetch;
+    const env = { ANU_HOME: home(), ANU_MODEL_CATALOG_URL: 'http://mirror.local:8080/api.json' };
+    await syncCatalog(env, spy);
+    expect(String(url)).toBe('http://mirror.local:8080/api.json');
+    await expect(syncCatalog({ ...env, ANU_MODEL_CATALOG_URL: 'https://user:pass@mirror.local/api.json' }, spy)).rejects.toThrow(
+      'without credentials or a fragment',
+    );
+    await expect(syncCatalog({ ...env, ANU_MODEL_CATALOG_URL: 'not a url' }, spy)).rejects.toThrow('is not a valid URL');
+  });
+
   test('a failed sync leaves the previous catalog byte-identical', async () => {
     const env = { ANU_HOME: home() };
     mkdirSync(env.ANU_HOME, { recursive: true });

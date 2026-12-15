@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { indexPath, listSessions, registerRunsDir, removeSession, resolveSession } from '../../src/sessions/index';
 import { acquireSessionLock } from '../../src/sessions/lock';
-import { addTurn, writeInfo } from '../../src/sessions/turns';
+import { addTurn, titleOf, writeInfo } from '../../src/sessions/turns';
 
 function env() {
   return { ANU_HOME: mkdtempSync(join(tmpdir(), 'parmanu-home-')) };
@@ -40,6 +40,33 @@ describe('session index', () => {
     const s = listSessions(e)[0]!;
     expect(s).toMatchObject({ runsDir: b, dir: join(b, '20261102T000000-bbbb'), first: 'add a flag', messages: 1 });
     expect(s.updated).toBe(3000 * 1000);
+  });
+
+  test('default order follows the last user message, not the file mtime a mid-turn session keeps bumping', () => {
+    const e = env();
+    const a = mkdtempSync(join(tmpdir(), 'parmanu-runsA-'));
+    // aaa: the user spoke at 1000s, but the file was written at 9000s (a long turn still running).
+    const dirA = join(a, '20261101T000000-aaaa');
+    mkdirSync(dirA, { recursive: true });
+    writeFileSync(join(dirA, 'session.jsonl'), '{"k":"meta"}\n');
+    addTurn(dirA, { line: 0, text: 'old chat', at: 1000 * 1000 });
+    utimesSync(join(dirA, 'session.jsonl'), 9000, 9000);
+    // bbb: the user spoke at 5000s and nothing has written since.
+    run(a, '20261102T000000-bbbb', 'newer chat', 5000);
+    registerRunsDir(e, a);
+    const list = listSessions(e);
+    expect(list.map((s) => s.id)).toEqual(['20261102T000000-bbbb', '20261101T000000-aaaa']);
+    const aaa = list[1]!;
+    expect(aaa.updated).toBe(9000 * 1000);
+    expect(aaa.lastUserAt).toBe(1000 * 1000);
+  });
+
+  test('titleOf cuts at a word boundary and leaves short lines whole', () => {
+    expect(titleOf('fix the parser\nand more')).toBe('fix the parser');
+    const long = titleOf(`${'word '.repeat(30)}end`);
+    expect(long.length).toBeLessThanOrEqual(80);
+    expect(long.endsWith('word')).toBe(true);
+    expect(titleOf('x'.repeat(100))).toBe('x'.repeat(80));
   });
 
   test('a corrupt index is renamed .bad and started again', () => {
