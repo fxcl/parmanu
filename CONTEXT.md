@@ -108,8 +108,10 @@ User-facing documentation lives in `docs/`; this file is about what the code cal
   import path for no seam gained. Judge a directory by whether its name carries meaning, not by its file count.
 - `src/agent/agent.ts` is a hard facade, not a suggestion: production code under `src/` outside `src/agent/`
   imports none of its internals (`loop.ts`, `state.ts`, `session.ts`, `checkpoint.ts`, the per-policy
-  `*FromEnv` factories behind `policiesFromEnv`, …) directly. `tests/agent-boundary.test.ts` fails on a new bypass in `src/`; the test tree is
-  exempt, since `tests/agent/` exercises internals white-box on purpose.
+  `*FromEnv` factories behind `policiesFromEnv`, …) directly. `tests/agent-boundary.test.ts` fails on   a new bypass in `src/`; the test tree is exempt, since `tests/agent/` exercises internals white-box on purpose.
+  The package's `./src/*` export is a deliberate escape hatch for installed consumers: it makes `parmanu/src/...`
+  specifiers resolvable, and the boundary test reads them exactly like relative imports, so the facade binds
+  production code here while consumers deep-import at their own risk.
   The session names are three different things:
   `src/agent/session.ts` is the session-file format (`Session`; importers outside the package alias it, as in `SessionFile`),
   `src/session/build.ts` assembles a chat session (`BuiltSession`), and `src/sessions/`

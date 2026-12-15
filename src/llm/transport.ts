@@ -75,7 +75,7 @@ export function retryAfterMs(headers: Headers, now = Date.now()): number | null 
 }
 
 /** The default ceiling on time spent waiting between retries of one request; ANU_RETRY_WAIT_MS overrides it. */
-export const DEFAULT_RETRY_WAIT_MS = 120_000;
+const DEFAULT_RETRY_WAIT_MS = 120_000;
 
 export function retryWaitBudgetMs(env: Record<string, string | undefined> = process.env): number {
   const n = Number(env.ANU_RETRY_WAIT_MS);

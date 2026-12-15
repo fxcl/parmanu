@@ -102,7 +102,7 @@ function fetchSource(src: Source, dest: string, base: string, runner: Runner): s
   if (src.kind === 'git') {
     if (existsSync(dest)) throw new Error(`${dest} already exists`);
     mkdirSync(join(dest, '..'), { recursive: true });
-    const r = runner('git', ['clone', '--depth', '1', src.target, dest], base);
+    const r = runner('git', ['-c', 'core.fsmonitor=false', 'clone', '--depth', '1', src.target, dest], base);
     if (r.code !== 0) throw new Error(`git clone ${src.target} failed: ${r.out.split('\n').pop()}`);
     return dest;
   }
@@ -161,7 +161,7 @@ export function updatePackages(name: string | undefined, c: StoreCtx): string[] 
     if (p.kind === 'path') return `${p.name}: linked to ${p.dir}, nothing to update`;
     const r =
       p.kind === 'git'
-        ? runner('git', ['-C', p.dir, 'pull', '--ff-only'], base)
+        ? runner('git', ['-c', 'core.fsmonitor=false', '-C', p.dir, 'pull', '--ff-only'], base)
         : runner('npm', ['update', '--prefix', npmPrefix(base), '--no-audit', '--no-fund', parseSource(p.source, c.root).name], base);
     return r.code === 0 ? `${p.name}: updated` : `${p.name}: update failed: ${r.out.split('\n').pop()}`;
   });

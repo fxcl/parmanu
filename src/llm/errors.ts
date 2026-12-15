@@ -8,7 +8,7 @@ const RATE_LIMIT = /rate limit|too many requests|throttl/i;
  * Named in the error text itself (a structured `code` or `type` field — servers split the two ways — or,
  * when the body is not JSON, the code as a word in a gateway's prose); a bare 429/5xx without one is retried.
  */
-export const NON_RETRYABLE_CODES = new Set([
+const NON_RETRYABLE_CODES = new Set([
   'insufficient_quota',
   'quota_exceeded',
   'usage_limit_reached',

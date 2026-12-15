@@ -32,13 +32,13 @@ export interface Catalog {
   models: Record<string, CatalogEntry>;
 }
 
-export const MODELS_DEV_URL = 'https://models.dev/api.json';
+const MODELS_DEV_URL = 'https://models.dev/api.json';
 
 /**
  * Where a catalog sync fetches from: ANU_MODEL_CATALOG_URL (a mirror inside your own network, say) or models.dev.
  * The override must be a plain http(s) URL — no embedded credentials or fragment to leak into logs or error text.
  */
-export function catalogUrl(env: Env): string {
+function catalogUrl(env: Env): string {
   const raw = env.ANU_MODEL_CATALOG_URL?.trim();
   if (!raw) return MODELS_DEV_URL;
   let u: URL;

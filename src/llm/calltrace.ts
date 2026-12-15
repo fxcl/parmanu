@@ -22,7 +22,7 @@ export function traceDirFor(env: Env, runId: string): string {
   return join(settingsHome(env), 'trace', runId);
 }
 
-export interface TraceRecord {
+interface TraceRecord {
   ts: number;
   keep: number;
   fresh: string[];
@@ -87,7 +87,7 @@ export class WireTrace {
 }
 
 /** Every blob in a trace directory, by hash. */
-export function readBlobs(dir: string): Map<string, string> {
+function readBlobs(dir: string): Map<string, string> {
   const out = new Map<string, string>();
   const file = join(dir, 'blobs.jsonl');
   if (!existsSync(file)) return out;

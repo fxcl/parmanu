@@ -59,7 +59,7 @@ export function addMarketplace(source: string, c: StoreCtx): { entry: MarketEntr
     dir = join(base, 'marketplaces', src.name);
     if (existsSync(dir)) throw new Error(`${dir} already exists`);
     mkdirSync(join(dir, '..'), { recursive: true });
-    const r = (c.run ?? run)('git', ['clone', '--depth', '1', src.target, dir], base);
+    const r = (c.run ?? run)('git', ['-c', 'core.fsmonitor=false', 'clone', '--depth', '1', src.target, dir], base);
     if (r.code !== 0) throw new Error(`git clone ${src.target} failed: ${r.out.split('\n').pop()}`);
   }
   let catalog: Catalog;
@@ -93,7 +93,7 @@ export function updateMarketplaces(name: string | undefined, c: StoreCtx): strin
   if (name && !list.length) throw new Error(`no marketplace named ${name}`);
   return list.map((x) => {
     if (x.kind === 'path') return `${x.name}: read in place from ${x.dir}`;
-    const r = (c.run ?? run)('git', ['-C', x.dir, 'pull', '--ff-only'], base);
+    const r = (c.run ?? run)('git', ['-c', 'core.fsmonitor=false', '-C', x.dir, 'pull', '--ff-only'], base);
     return r.code === 0 ? `${x.name}: updated` : `${x.name}: update failed: ${r.out.split('\n').pop()}`;
   });
 }
